@@ -1,16 +1,16 @@
 import './style.css';
 import { GameWorld } from '@shared/engine/GameWorld';
 import { getMapById, MAPS } from '@shared/maps';
-import type { RoomState, SkinId, WorldEvent, WorldSnapshot } from '@shared/types';
+import type { SkinId, WorldEvent, WorldSnapshot } from '@shared/types';
 import { SoundEngine } from './audio/SoundEngine';
 import { TouchController } from './input/TouchController';
-import { NetClient } from './net/NetClient';
 import { preloadCharacterSprites } from './render/AvatarRenderer';
 import { GameRenderer } from './render/GameRenderer';
+import { createSandboxWorld, SANDBOX_MAP } from './Sandbox';
 import { applyMatchReward, loadProfile, saveProfile } from './storage';
-import { UIManager } from './ui/UIManager';
+import { UIManager, type SandboxControls } from './ui/UIManager';
 
-type AppMode = 'menu' | 'multi_entry' | 'lobby' | 'solo_playing' | 'net_playing' | 'result';
+type AppMode = 'menu' | 'solo_playing' | 'sandbox_playing' | 'result';
 
 class ColorClashApp {
   private profile = loadProfile();
@@ -18,30 +18,26 @@ class ColorClashApp {
   private sound: SoundEngine;
   private input: TouchController;
   private ui: UIManager;
-  private net: NetClient;
+  private uiRoot = document.getElementById('ui-root') as HTMLElement;
 
   private mode: AppMode = 'menu';
   private localWorld: GameWorld | null = null;
   private latestSnap: WorldSnapshot | null = null;
-  private myPlayerId = 'local_p1';
-  private currentRoom: RoomState | null = null;
-  private resultShownForMatch = false;
+  private readonly myPlayerId = 'local_p1';
   private lastCountdownBeep = 11;
 
   private lastFrameTime = performance.now();
   private accumulator = 0;
-  private netInputTimer = 0;
 
   constructor() {
     const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
-    const uiRoot = document.getElementById('ui-root') as HTMLElement;
 
     preloadCharacterSprites();
     this.renderer = new GameRenderer(canvas);
     this.sound = new SoundEngine(this.profile.muted);
     this.input = new TouchController(() => this.sound.unlock());
 
-    this.ui = new UIManager(uiRoot, {
+    this.ui = new UIManager(this.uiRoot, {
       onSelectSkin: (skin) => {
         this.sound.unlock();
         this.profile.selectedSkin = skin;
@@ -64,80 +60,9 @@ class ColorClashApp {
         this.sound.unlock();
         this.startSoloMatch();
       },
-      onOpenMultiplayer: () => {
-        this.sound.unlock();
-        this.mode = 'multi_entry';
-        this.ui.showMultiplayerEntry();
-      },
-      onCreateRoom: () => {
-        this.connectAndRun(() => {
-          this.net.createRoom(this.profile.name, this.getPlayableSkin(), MAPS[0].id);
-        });
-      },
-      onJoinRoom: (code) => {
-        this.connectAndRun(() => {
-          this.net.joinRoom(code, this.profile.name, this.getPlayableSkin());
-        });
-      },
-      onSwitchSlot: (slotIndex) => this.net.switchSlot(slotIndex),
-      onRoomStartMatch: () => this.net.startMatch(),
-      onLeaveRoom: () => {
-        this.net.leaveRoom();
-        this.currentRoom = null;
-        this.returnToMenu();
-      },
-      onExitMatch: () => {
-        if (this.mode === 'net_playing') {
-          this.net.leaveRoom();
-          this.currentRoom = null;
-        }
-        this.returnToMenu();
-      },
-      onPlayAgain: () => {
-        if (this.currentRoom) {
-          this.mode = 'lobby';
-          this.sound.setBgmMode('lobby');
-          this.ui.showRoomLobby(this.currentRoom, this.net.playerId);
-        } else {
-          this.startSoloMatch();
-        }
-      },
-    });
-
-    this.net = new NetClient({
-      onConnect: (pid) => {
-        this.myPlayerId = pid;
-      },
-      onDisconnect: () => {
-        if (this.mode === 'lobby' || this.mode === 'net_playing') {
-          this.currentRoom = null;
-          this.returnToMenu('与联机服务器断开连接');
-        }
-      },
-      onRoomState: (room) => {
-        this.currentRoom = room;
-        if (this.mode !== 'net_playing' && this.mode !== 'result') {
-          this.mode = 'lobby';
-          this.ui.showRoomLobby(room, this.net.playerId);
-        }
-      },
-      onRoomError: (msg) => {
-        this.mode = 'multi_entry';
-        this.ui.showMultiplayerEntry(msg);
-      },
-      onMatchStarted: (mapId, _slotIdx, snap) => {
-        this.startNetMatch(mapId, snap);
-      },
-      onSnapshot: (snap) => {
-        if (this.mode !== 'net_playing') return;
-        this.latestSnap = snap;
-        this.renderer.applySnapshot(snap, (ev) => this.handleSoundEvent(ev), this.myPlayerId);
-        this.checkCountdownAndResult(snap, true);
-      },
-      onRoomClosed: (reason) => {
-        this.currentRoom = null;
-        this.returnToMenu(reason);
-      },
+      onStartSandbox: () => this.startSandbox(),
+      onExitMatch: () => this.returnToMenu(),
+      onPlayAgain: () => this.startSoloMatch(),
     });
 
     window.addEventListener('resize', () => this.renderer.resize());
@@ -153,17 +78,7 @@ class ColorClashApp {
     window.addEventListener('touchstart', wakeAudio, { passive: true });
     window.addEventListener('keydown', wakeAudio, { passive: true });
 
-    // 支持邀请链接 ?room=XXXX 直接加入 2V2 房间
-    const urlRoom = new URLSearchParams(window.location.search).get('room');
-    if (urlRoom) {
-      this.mode = 'multi_entry';
-      this.ui.showMultiplayerEntry('正在加入好友的 2V2 房间...');
-      this.connectAndRun(() => {
-        this.net.joinRoom(urlRoom, this.profile.name, this.getPlayableSkin());
-      });
-    } else {
-      this.returnToMenu();
-    }
+    this.returnToMenu();
 
     requestAnimationFrame(this.loop);
   }
@@ -172,29 +87,16 @@ class ColorClashApp {
     return this.profile.selectedSkin || 'duck';
   }
 
-  private connectAndRun(action: () => void) {
-    this.net
-      .connect()
-      .then(action)
-      .catch((err: Error) => {
-        this.mode = 'multi_entry';
-        this.ui.showMultiplayerEntry(err.message);
-      });
-  }
-
-  private returnToMenu(notice?: string) {
+  private returnToMenu() {
     this.mode = 'menu';
     this.localWorld = null;
     this.latestSnap = null;
-    this.input.reset();
+    this.input.unbindControls();
     this.sound.setBgmMode('lobby');
-    this.ui.showMenu(this.profile, this.sound.isMuted(), notice);
+    this.ui.showMenu(this.profile, this.sound.isMuted());
   }
 
   private startSoloMatch() {
-    this.currentRoom = null;
-    this.myPlayerId = 'local_p1';
-    this.resultShownForMatch = false;
     this.lastCountdownBeep = 11;
 
     const skin = this.getPlayableSkin();
@@ -212,25 +114,28 @@ class ColorClashApp {
     this.sound.setBgmMode('battle');
   }
 
-  private startNetMatch(mapId: string, snap: WorldSnapshot) {
-    this.localWorld = null;
-    this.myPlayerId = this.net.playerId;
-    this.resultShownForMatch = false;
-    this.lastCountdownBeep = 11;
-
-    this.renderer.loadMap(mapId);
-    this.latestSnap = snap;
-    this.renderer.applySnapshot(snap);
-
-    this.mode = 'net_playing';
-    this.mountControls();
+  private startSandbox() {
+    this.sound.unlock();
+    this.accumulator = 0;
+    const world = createSandboxWorld(this.myPlayerId, this.profile.name, this.getPlayableSkin());
+    this.localWorld = world;
+    this.renderer.loadMap(SANDBOX_MAP);
+    this.latestSnap = world.getSnapshot(true);
+    this.renderer.applySnapshot(this.latestSnap);
+    this.mode = 'sandbox_playing';
+    this.mountControls({
+      weapon: world.players[0].weapon,
+      onWeaponChange: (weapon) => world.equipSandboxWeapon(this.myPlayerId, weapon),
+    });
+    this.sound.setBattleUrgent(false);
     this.sound.setBgmMode('battle');
   }
 
-  private mountControls() {
+  private mountControls(sandbox?: SandboxControls) {
     this.input.reset();
-    const els = this.ui.mountBattleHUD(this.sound.isMuted());
-    this.input.bindControls(els.joyZone, els.joyBase, els.joyKnob, els.jumpBtn, els.bombBtn);
+    const els = this.ui.mountBattleHUD(this.sound.isMuted(), sandbox);
+    this.input.bindControls(els.joyZone, els.joyBase, els.joyKnob, els.jumpBtn, els.bombBtn,
+      els.onWeaponShortcut);
   }
 
   private handleSoundEvent(ev: WorldEvent) {
@@ -283,7 +188,7 @@ class ColorClashApp {
     }
   }
 
-  private checkCountdownAndResult(snap: WorldSnapshot, isMultiplayer: boolean) {
+  private checkBattleCountdown(snap: WorldSnapshot) {
     if (snap.phase === 'playing') {
       const sec = Math.ceil(snap.timeLeft);
       if (sec <= 10 && sec > 0) {
@@ -294,11 +199,13 @@ class ColorClashApp {
         }
       }
     }
+  }
 
-    if (snap.phase === 'finished' && !this.resultShownForMatch) {
-      this.resultShownForMatch = true;
+  private updateSoloResult(snap: WorldSnapshot) {
+    this.checkBattleCountdown(snap);
+    if (snap.phase === 'finished') {
       this.mode = 'result';
-      this.input.reset();
+      this.input.unbindControls();
       this.sound.setBgmMode('lobby');
 
       const me = snap.players.find((p) => p.id === this.myPlayerId) ?? snap.players[0];
@@ -313,7 +220,7 @@ class ColorClashApp {
       const isMvp = sorted[0]?.id === me.id;
       const reward = applyMatchReward(this.profile, won, isDraw, isMvp);
 
-      this.ui.showResult(snap, this.myPlayerId, reward.pointsDelta, isMultiplayer);
+      this.ui.showResult(snap, this.myPlayerId, reward.pointsDelta);
     }
   }
 
@@ -321,11 +228,11 @@ class ColorClashApp {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTime) / 1000));
     this.lastFrameTime = now;
 
-    if (this.mode === 'menu' || this.mode === 'multi_entry' || this.mode === 'lobby') {
+    if (this.mode === 'menu') {
       const theme = getMapById(this.profile.selectedMapId).theme;
       this.renderer.renderMenuBackdrop(theme, dt);
       this.ui.tickPreview(dt);
-    } else if (this.mode === 'solo_playing' && this.localWorld) {
+    } else if ((this.mode === 'solo_playing' || this.mode === 'sandbox_playing') && this.localWorld) {
       const playerInput = this.input.getInput();
       this.localWorld.setPlayerInput(this.myPlayerId, playerInput);
 
@@ -342,15 +249,7 @@ class ColorClashApp {
       this.renderer.applySnapshot(snap, (ev) => this.handleSoundEvent(ev), this.myPlayerId);
       this.renderer.renderWorld(snap, this.myPlayerId, dt);
       this.ui.updateHUD(snap, this.myPlayerId, this.sound.isMuted());
-      this.checkCountdownAndResult(snap, false);
-    } else if (this.mode === 'net_playing' && this.latestSnap) {
-      this.netInputTimer += dt;
-      if (this.netInputTimer >= 1 / 30) {
-        this.netInputTimer = 0;
-        this.net.sendInput(this.input.getInput());
-      }
-      this.renderer.renderWorld(this.latestSnap, this.myPlayerId, dt);
-      this.ui.updateHUD(this.latestSnap, this.myPlayerId, this.sound.isMuted());
+      if (this.mode === 'solo_playing') this.updateSoloResult(snap);
     } else if (this.mode === 'result' && this.latestSnap) {
       this.renderer.renderWorld(this.latestSnap, this.myPlayerId, dt);
       this.ui.tickPreview(dt);

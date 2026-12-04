@@ -15,7 +15,7 @@ export interface PlayerInput {
 
 export interface PlayerState {
   id: string;
-  slotIndex: number; // 0,1 = Team 1; 2,3 = Team 2
+  slotIndex: number; // 0,1,2 = Team 1; 3,4,5 = Team 2
   name: string;
   team: TeamId;
   isBot: boolean;
@@ -188,39 +188,3 @@ export interface WorldSnapshot {
   tileDiffs?: [number, TileOwner][];
   events: WorldEvent[];
 }
-
-export interface RoomSlot {
-  slotIndex: number;
-  team: TeamId;
-  playerId: string | null;
-  name: string;
-  skin: SkinId;
-  ready: boolean;
-  isBot: boolean;
-}
-
-export interface RoomState {
-  code: string;
-  hostId: string;
-  mapId: string;
-  status: 'lobby' | 'playing';
-  slots: RoomSlot[];
-}
-
-export type ClientMessage =
-  | { type: 'create_room'; name: string; skin: SkinId; mapId: string }
-  | { type: 'join_room'; code: string; name: string; skin: SkinId }
-  | { type: 'leave_room' }
-  | { type: 'switch_slot'; targetSlot: number }
-  | { type: 'change_map'; mapId: string }
-  | { type: 'change_skin'; skin: SkinId }
-  | { type: 'start_match' }
-  | { type: 'input'; input: PlayerInput };
-
-export type ServerMessage =
-  | { type: 'welcome'; playerId: string }
-  | { type: 'room_state'; room: RoomState }
-  | { type: 'room_error'; message: string }
-  | { type: 'match_started'; mapId: string; mySlotIndex: number; snapshot: WorldSnapshot }
-  | { type: 'snapshot'; snapshot: WorldSnapshot }
-  | { type: 'room_closed'; reason: string };

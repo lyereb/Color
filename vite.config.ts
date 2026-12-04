@@ -3,6 +3,15 @@ import path from 'node:path';
 
 export default defineConfig({
   base: './',
+  plugins: [{
+    name: 'offline-entry',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      // 使用普通脚本，让浏览器直接打开本地 index.html。
+      handler: (html) => html.replace('<script type="module" crossorigin src=', '<script defer src='),
+    },
+  }],
   resolve: {
     alias: {
       '@shared': path.resolve(__dirname, 'shared'),
@@ -11,15 +20,11 @@ export default defineConfig({
   server: {
     port: 5173,
     host: true,
-    proxy: {
-      '/ws': {
-        target: 'ws://localhost:8787',
-        ws: true,
-      },
-    },
   },
   build: {
     outDir: 'dist',
+    modulePreload: false,
+    rollupOptions: { output: { format: 'iife' } },
     sourcemap: false,
   },
 });
