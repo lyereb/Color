@@ -28,6 +28,7 @@ class ColorClashApp {
   private shell = document.getElementById('game-shell') as HTMLElement;
   private uiRoot = document.getElementById('ui-root') as HTMLElement;
   private portrait = window.matchMedia('(orientation: portrait)');
+  private isRotated = () => this.portrait.matches;
 
   private mode: AppMode = 'menu';
   private localWorld: GameWorld | null = null;
@@ -88,8 +89,9 @@ class ColorClashApp {
         }
       },
       onPlayAgain: () => this.startSoloMatch(),
-    });
+    }, this.isRotated);
 
+    this.portrait.addEventListener('change', () => this.input.reset());
     window.addEventListener('resize', () => this.renderer.resize());
     window.visualViewport?.addEventListener('resize', () => this.renderer.resize());
     if (typeof ResizeObserver !== 'undefined' && canvas.parentElement) {
@@ -109,7 +111,6 @@ class ColorClashApp {
       this.mode = 'pk_lobby';
       this.shell.remove();
       document.body.classList.add('sdk-pk');
-      this.portrait.addEventListener('change', () => this.input.reset());
       void this.bootPk();
     } else {
       this.returnToMenu();
@@ -337,7 +338,7 @@ class ColorClashApp {
     const els = this.ui.mountBattleHUD(this.sound.isMuted(), allowExit, sandbox);
     this.pkStatus = els.syncStatus;
     this.input.bindControls(els.joyZone, els.joyBase, els.joyKnob, els.jumpBtn, els.bombBtn,
-      () => (!allowExit || !!this.sandboxStage) && this.portrait.matches, els.onWeaponShortcut);
+      this.isRotated, els.onWeaponShortcut);
     return els;
   }
 

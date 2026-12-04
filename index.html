@@ -13,23 +13,11 @@
   </head>
   <body>
     <div id="app">
-      <!-- 横屏主容器（手机满屏横屏，PC居中模拟横屏手机视口） -->
+      <!-- 横屏游戏容器 -->
       <div id="game-shell">
         <canvas id="game-canvas"></canvas>
         <!-- 动态 UI 层 -->
         <div id="ui-root"></div>
-      </div>
-      <!-- 手机竖屏旋转提示遮罩 -->
-      <div id="rotate-overlay" aria-hidden="true">
-        <div class="rotate-card">
-          <svg class="rotate-phone-icon" viewBox="0 0 64 64" width="56" height="56" fill="none">
-            <rect x="18" y="8" width="28" height="48" rx="6" fill="#fffdf8" stroke="#1e293b" stroke-width="3.5" />
-            <rect x="23" y="14" width="18" height="32" rx="2" fill="#38bdf8" stroke="#1e293b" stroke-width="2" />
-            <circle cx="32" cy="50" r="2.2" fill="#1e293b" />
-          </svg>
-          <div class="rotate-title">请横屏游玩体验最佳操作</div>
-          <div class="rotate-sub">旋转手机至横屏状态即可开战</div>
-        </div>
       </div>
     </div>
     <script type="module" src="/client/src/main.ts"></script>

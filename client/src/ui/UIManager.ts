@@ -53,7 +53,7 @@ export class UIManager {
   private hudRespawnCircleEl: SVGCircleElement | null = null;
   private hudAvatarBoxes: HTMLElement[] = [];
 
-  constructor(root: HTMLElement, actions: UIActions) {
+  constructor(root: HTMLElement, actions: UIActions, private readonly isRotated: () => boolean) {
     this.root = root;
     this.actions = actions;
   }
@@ -330,20 +330,23 @@ export class UIManager {
     const ticksEl = this.root.querySelector<HTMLElement>('#ui-char-ticks');
     if (ticksEl) {
       let draggingTicks = false;
-      const pickTickFromClientX = (clientX: number) => {
+      const pickTick = (event: PointerEvent) => {
         const rect = ticksEl.getBoundingClientRect();
-        if (rect.width <= 0) return;
-        const ratio = Math.max(0, Math.min(0.9999, (clientX - rect.left) / rect.width));
+        const rotated = this.isRotated();
+        const length = rotated ? rect.height : rect.width;
+        if (length <= 0) return;
+        const offset = rotated ? event.clientY - rect.top : event.clientX - rect.left;
+        const ratio = Math.max(0, Math.min(0.9999, offset / length));
         const idx = Math.floor(ratio * SKINS.length);
         if (idx !== currentIdx) applyIdx(idx);
       };
       ticksEl.addEventListener('pointerdown', (e) => {
         draggingTicks = true;
         ticksEl.setPointerCapture?.(e.pointerId);
-        pickTickFromClientX(e.clientX);
+        pickTick(e);
       });
       ticksEl.addEventListener('pointermove', (e) => {
-        if (draggingTicks) pickTickFromClientX(e.clientX);
+        if (draggingTicks) pickTick(e);
       });
       const stopTickDrag = () => {
         draggingTicks = false;
