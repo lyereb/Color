@@ -1,8 +1,72 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PK_EVENT, PK_MAP, WhackPkRound } from '../client/src/net/WhackPkRound';
+import { PkGuide } from '../client/src/ui/PkGuide';
+import { GameWorld, MATCH_DURATION } from '../shared/engine/GameWorld';
+import { TILE_SIZE } from '../shared/maps';
+import type { TeamId, WorldEvent, WorldSnapshot } from '../shared/types';
 
 type Delivery = { from: number; at: number; data: unknown[] };
+
+function guideFrames() {
+  const world = new GameWorld(PK_MAP.id);
+  world.startImmediately();
+  const snapshot = world.getSnapshot();
+  const flag = snapshot.flags[0];
+  const player = {
+    ...snapshot.players[0],
+    x: flag.x + TILE_SIZE,
+    y: (flag.row + 1) * TILE_SIZE - 20,
+    facing: 1 as const,
+  };
+  const frame = (elapsed: number, overrides: Partial<WorldSnapshot> = {}): WorldSnapshot => ({
+    ...snapshot, timeLeft: MATCH_DURATION - elapsed, players: [player], flags: [flag], ...overrides,
+  });
+  const capture = (team: TeamId): WorldEvent => ({ type: 'flag', x: flag.x, y: flag.y, count: 6, team });
+  return { frame, player, flag, capture };
+}
+
+test('PK guide shows opening controls for five seconds and teaches flag capture once within range', () => {
+  const guide = new PkGuide();
+  const { frame, player, flag } = guideFrames();
+  assert.equal(guide.update(frame(0), player.id, false), 'opening');
+  assert.equal(guide.update(frame(4.9), player.id, false), 'opening');
+  assert.equal(guide.update(frame(5, { players: [{ ...player, y: player.y + 200 }] }), player.id, false), undefined);
+  assert.equal(guide.update(frame(5, { flags: [{ ...flag, owner: player.team }] }), player.id, false), undefined);
+  assert.equal(guide.update(frame(5), player.id, true), undefined);
+  assert.equal(guide.update(frame(5), player.id, false), 'flag');
+  assert.equal(guide.update(frame(7.9), player.id, false), 'flag');
+  assert.equal(guide.update(frame(8), player.id, false), undefined);
+  assert.equal(guide.update(frame(12), player.id, false), undefined);
+});
+
+test('PK guide shows the first friendly capture for two seconds and yields to respawn and settlement', () => {
+  const guide = new PkGuide();
+  const { frame, player, flag, capture } = guideFrames();
+  const orange = { ...player, team: 2 as const };
+  const orangeFrame = (elapsed: number, overrides: Partial<WorldSnapshot> = {}) =>
+    frame(elapsed, { players: [orange], ...overrides });
+
+  assert.equal(guide.update(orangeFrame(6, { events: [capture(1)] }), player.id, false), 'flag');
+  const flags = [{ ...flag, owner: 2 as const }];
+  assert.equal(guide.update(orangeFrame(7, { events: [capture(2)], flags }), player.id, false), 'captured');
+  assert.equal(guide.update(orangeFrame(7.5, { players: [{ ...orange, alive: false }] }), player.id, false), undefined);
+  assert.equal(guide.update(orangeFrame(8, { flags }), player.id, false), 'captured');
+  assert.equal(guide.update(orangeFrame(8.2, { phase: 'settling' }), player.id, false), undefined);
+  assert.equal(guide.update(orangeFrame(9, { events: [capture(2)], flags }), player.id, false), undefined);
+  assert.equal(new PkGuide().update(orangeFrame(0), player.id, false), 'opening');
+});
+
+test('an early capture waits for the opening cue and only appears while the team holds a flag', () => {
+  const { frame, player, flag, capture } = guideFrames();
+  const flags = [{ ...flag, owner: player.team }];
+  const guide = new PkGuide();
+  assert.equal(guide.update(frame(2, { events: [capture(player.team)], flags }), player.id, false), 'opening');
+  assert.equal(guide.update(frame(4.9, { flags }), player.id, false), 'opening');
+  assert.equal(guide.update(frame(5, { flags }), player.id, false), 'captured');
+  assert.equal(guide.update(frame(5.1, { flags: [] }), player.id, false), undefined);
+  assert.equal(guide.update(frame(7, { flags }), player.id, false), undefined);
+});
 
 function runRound(
   drop?: (from: number, data: unknown[]) => boolean,

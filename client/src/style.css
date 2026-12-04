@@ -184,6 +184,23 @@ body.sdk-pk { touch-action: auto; }
   font-variant-numeric: tabular-nums;
   font-weight: 900;
 }
+.pk-selection-goal {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 7px 0 0;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: #e0f2fe;
+  color: var(--blue-dark);
+  font-size: clamp(11px, 3.1vmin, 14px);
+  font-weight: 850;
+}
+.pk-selection-goal svg { flex-shrink: 0; }
+.pk-selection[data-team='2'] .pk-selection-goal {
+  background: #ffedd5;
+  color: var(--orange-dark);
+}
 .pk-role-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; margin-top: 6px; }
 .pk-role {
   display: grid;
@@ -203,6 +220,50 @@ body.sdk-pk { touch-action: auto; }
 .pk-role strong { font-size: clamp(10px, 2.9vmin, 14px); line-height: 1.2; }
 .pk-role small { font-size: clamp(9px, 2.4vmin, 12px); line-height: 1.25; }
 .pk-selection-status { min-height: 1.2em; margin: 6px 0 0; font-size: 12px; font-weight: 700; text-align: center; }
+.pk-guide-track {
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: center;
+  align-items: flex-start;
+  max-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease, max-height 160ms ease;
+}
+.hud-screen[data-pk-guide] .pk-guide-track { max-height: 82px; opacity: 1; }
+.pk-guide {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 16px);
+  margin: 4px 0;
+  padding: 4px 9px;
+  border: 2px solid var(--ink);
+  border-radius: 11px;
+  box-shadow: 0 3px 0 #1e293b55;
+  background: var(--paper);
+  color: var(--ink);
+}
+.pk-guide-label {
+  flex: 0 0 auto;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: var(--gold);
+  font-size: 11px;
+  font-weight: 900;
+}
+.pk-guide-copy strong { display: block; font-size: clamp(12px, 3.3vmin, 15px); line-height: 1.25; }
+.pk-guide-copy p { margin: 1px 0 0; color: #475569; font-size: clamp(11px, 2.7vmin, 13px); line-height: 1.25; }
+.hud-screen[data-pk-guide='captured'] .pk-guide-label { background: #dcfce7; color: #166534; }
+.hud-screen[data-pk-guide='opening'] .joy-base,
+.hud-screen[data-pk-guide='opening'] .btn-jump {
+  outline: 2px solid var(--gold);
+  outline-offset: 3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pk-guide-track { transition: none; }
+}
 .pk-sync-status {
   position: absolute;
   top: 18%;

@@ -12,6 +12,7 @@ import { GameRenderer } from './render/GameRenderer';
 import { createSandboxWorld, SANDBOX_MAP } from './Sandbox';
 import { applyMatchReward, loadProfile, saveProfile } from './storage';
 import { UIManager, type SandboxControls } from './ui/UIManager';
+import { PkGuide, type PkGuideCue } from './ui/PkGuide';
 
 type AppMode = 'menu' | 'solo_playing' | 'result' |
   'sandbox_playing' | 'pk_lobby' | 'pk_select' | 'pk_playing';
@@ -36,7 +37,13 @@ class ColorClashApp {
 
   private lastFrameTime = performance.now();
   private accumulator = 0;
-  private pk?: { id: string; round: WhackPkRound; updateSelection: ReturnType<UIManager['showPkSelection']> };
+  private pk?: {
+    id: string;
+    round: WhackPkRound;
+    updateSelection: ReturnType<UIManager['showPkSelection']>;
+    guide: PkGuide;
+    updateGuide?: (cue: PkGuideCue | undefined) => void;
+  };
   private pkPlay?: { reportScore: (score: number) => void; resolve: () => void; reject: (error: unknown) => void };
   private pkStatus?: HTMLElement | null;
   private sandboxStage?: HTMLElement;
@@ -175,7 +182,7 @@ class ColorClashApp {
       this.sound.unlock();
       round.selectedSkin = skin;
     });
-    this.pk = { id: context.roundId, round, updateSelection };
+    this.pk = { id: context.roundId, round, updateSelection, guide: new PkGuide() };
   }
 
   private startPk(context: RoundPlayContext, scoreType: string, reconnect: () => void) {
@@ -253,7 +260,7 @@ class ColorClashApp {
 
       if (this.mode === 'pk_select') {
         this.mode = 'pk_playing';
-        this.mountControls(false);
+        pk.updateGuide = this.mountControls(false).updatePkGuide;
         this.sound.setBgmMode('battle');
       }
       const snap = round.world.getSnapshot(false);
@@ -265,6 +272,7 @@ class ColorClashApp {
         : snap;
       this.renderer.renderWorld(renderSnap, this.myPlayerId, dt);
       this.ui.updateHUD(snap, this.myPlayerId, this.sound.isMuted());
+      pk.updateGuide?.(pk.guide.update(snap, this.myPlayerId, round.synchronizing));
       this.checkBattleCountdown(snap);
       if (this.pkStatus) this.pkStatus.hidden = !round.synchronizing;
       if (round.score !== undefined) this.pkPlay?.reportScore(round.score);
@@ -330,6 +338,7 @@ class ColorClashApp {
     this.pkStatus = els.syncStatus;
     this.input.bindControls(els.joyZone, els.joyBase, els.joyKnob, els.jumpBtn, els.bombBtn,
       () => (!allowExit || !!this.sandboxStage) && this.portrait.matches, els.onWeaponShortcut);
+    return els;
   }
 
   private handleSoundEvent(ev: WorldEvent) {

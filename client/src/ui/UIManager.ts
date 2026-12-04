@@ -1,11 +1,15 @@
 import { getRankInfo, SKIN_MAP, SKINS } from '@shared/skins';
 import type { SkinId, TeamId, WeaponType, WorldSnapshot } from '@shared/types';
-import { SANDBOX_PAINT_INTERVAL } from '@shared/engine/GameWorld';
+import { MATCH_DURATION, OWNED_FLAG_MOVE_MULTIPLIER, OWNED_FLAG_RELOAD_MULTIPLIER, SANDBOX_PAINT_INTERVAL } from '@shared/engine/GameWorld';
 import { WEAPON_MAP, WEAPONS, type ActiveWeaponType } from '@shared/weapons';
 import { drawCartoonAvatar } from '../render/AvatarRenderer';
 import { TEAM_COLORS } from '../render/ThemeConfig';
 import type { PlayerProfile } from '../storage';
 import { ICONS } from './icons';
+import type { PkGuideCue } from './PkGuide';
+
+const PK_FLAG_MOVE_PERCENT = Math.round((OWNED_FLAG_MOVE_MULTIPLIER - 1) * 100);
+const PK_FLAG_RELOAD_PERCENT = Math.round((OWNED_FLAG_RELOAD_MULTIPLIER - 1) * 100);
 
 export interface UIActions {
   onSelectSkin: (skin: SkinId) => void;
@@ -409,6 +413,7 @@ export class UIManager {
             <div><p>${team === 1 ? '蓝队' : '红队'}</p><h1>选择角色</h1></div>
             <span class="pk-selection-timer" aria-label="剩余选角时间">10</span>
           </header>
+          <p class="pk-selection-goal">${ICONS.flag}<span>${MATCH_DURATION} 秒后，涂色占比更高的一队获胜。</span></p>
           <div class="pk-role-grid">
             ${SKINS.map(({ id, name, weapon }) => `
               <button type="button" class="pk-role" data-skin="${id}" disabled aria-pressed="${id === initialSkin}">
@@ -470,6 +475,7 @@ export class UIManager {
           </div>
         </div>
 
+        ${allowExit ? '' : PK_GUIDE_MARKUP}
         <div class="kill-feed" id="hud-kill-feed"></div>
         ${allowExit ? '' : '<div id="pk-sync-status" class="pk-sync-status" role="status" hidden>正在同步对手操作…</div>'}
 
@@ -545,6 +551,7 @@ export class UIManager {
       weaponSelect.blur();
     });
 
+    const guide = this.root.querySelector<HTMLElement>('.pk-guide-track');
     return {
       joyZone: this.root.querySelector('#joy-zone') as HTMLElement,
       joyBase: this.root.querySelector('#joy-base') as HTMLElement,
@@ -552,6 +559,7 @@ export class UIManager {
       jumpBtn: this.root.querySelector('#btn-jump') as HTMLElement,
       bombBtn: this.root.querySelector('#btn-bomb') as HTMLElement,
       syncStatus: this.root.querySelector<HTMLElement>('#pk-sync-status'),
+      updatePkGuide: guide ? bindPkGuide(guide) : undefined,
       onWeaponShortcut: sandbox && weaponSelect ? (index: number) => {
         const weapon = WEAPONS[index];
         if (!weapon) return;
@@ -762,6 +770,57 @@ export class UIManager {
     this.root.querySelector('#btn-again')?.addEventListener('click', () => this.actions.onPlayAgain());
     this.root.querySelector('#btn-back-home')?.addEventListener('click', () => this.actions.onExitMatch());
   }
+}
+
+const PK_GUIDE_MARKUP = `
+  <div class="pk-guide-track" role="status" aria-atomic="true" aria-hidden="true">
+    <div class="pk-guide">
+      <span class="pk-guide-label"></span>
+      <div class="pk-guide-copy"><strong></strong><p></p></div>
+    </div>
+  </div>
+`;
+
+function bindPkGuide(track: HTMLElement) {
+  const hud = track.parentElement!;
+  const label = track.querySelector('.pk-guide-label')!;
+  const title = track.querySelector('.pk-guide-copy strong')!;
+  const detail = track.querySelector('.pk-guide-copy p')!;
+  const keyboard = window.matchMedia('(hover: hover) and (pointer: fine)');
+  const content: Record<PkGuideCue, { label: string; title: string; detail: string }> = {
+    opening: {
+      label: '开打',
+      title: '踩地、贴墙就能涂色',
+      detail: keyboard.matches
+        ? 'A / D 或左右键移动 · 空格跳跃 · 武器自动开火'
+        : '摇杆移动 · 点按跳跃 · 武器自动开火',
+    },
+    flag: {
+      label: '夺旗',
+      title: '朝向旗帜，打满进度就占领',
+      detail: '占领后整段平台变成你的队色',
+    },
+    captured: {
+      label: '已占领',
+      title: '站在本队旗点平台上获得加成',
+      detail: `移速 +${PK_FLAG_MOVE_PERCENT}% · 换弹速度 +${PK_FLAG_RELOAD_PERCENT}%`,
+    },
+  };
+  let current: PkGuideCue | undefined;
+  return (cue: PkGuideCue | undefined) => {
+    if (cue === current) return;
+    current = cue;
+    track.setAttribute('aria-hidden', String(!cue));
+    if (!cue) {
+      delete hud.dataset.pkGuide;
+      return;
+    }
+    hud.dataset.pkGuide = cue;
+    const copy = content[cue];
+    label.textContent = copy.label;
+    title.textContent = copy.title;
+    detail.textContent = copy.detail;
+  };
 }
 
 function escapeHtml(str: string): string {

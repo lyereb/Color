@@ -19,12 +19,16 @@ import type {
 } from '../types';
 import { WEAPON_MAP, type ActiveWeaponType, type WeaponDef } from '../weapons';
 import { BotAIController } from './BotAI';
+import { findFlagAimTarget, isFlagShootableBy } from './flagTarget';
 import { distance, roundPhysics } from './physicsMath';
 
 export const MATCH_DURATION = 60;
 export const SANDBOX_PAINT_INTERVAL = 6;
 const INTRO_DURATION = 1.9;
 const SETTLING_DURATION = 3.2;
+const PLAYER_MAX_HP = 150;
+export const OWNED_FLAG_MOVE_MULTIPLIER = 1.1;
+export const OWNED_FLAG_RELOAD_MULTIPLIER = 1.5;
 
 // 符合自由落体规律的平台竞技物理参数：下落利落加速、弹跳垫高度翻倍
 const GRAVITY = 1580;
@@ -211,8 +215,8 @@ export class GameWorld {
         coyoteTimer: 0,
         jumpBufferTimer: 0,
         wallJumpLockTimer: 0,
-        hp: 100,
-        maxHp: 100,
+        hp: PLAYER_MAX_HP,
+        maxHp: PLAYER_MAX_HP,
         alive: true,
         respawnTimer: 0,
         respawnMax: target ? SANDBOX_BOT_RESPAWN_DURATION : RESPAWN_DURATION,
@@ -483,7 +487,8 @@ export class GameWorld {
 
     if (p.weapon !== 'none') {
       if (p.weaponReloadTimer > 0) {
-        p.weaponReloadTimer = Math.max(0, p.weaponReloadTimer - dt);
+        const reloadRate = this.isOnOwnedFlagPlatform(p) ? OWNED_FLAG_RELOAD_MULTIPLIER : 1;
+        p.weaponReloadTimer = Math.max(0, p.weaponReloadTimer - dt * reloadRate);
         if (p.weaponReloadTimer <= 0) {
           p.weaponAmmo = p.weaponMaxAmmo;
           p.weaponCooldown = 0.05;
@@ -532,7 +537,8 @@ export class GameWorld {
     p.wallJumpLockTimer = Math.max(0, p.wallJumpLockTimer - dt);
 
     // 极速跟手水平运动（转向瞬间给 1.7x 急转加速，告别漂移粘滞）
-    const targetVx = input.moveX * MOVE_MAX_SPEED;
+    const moveRate = this.isOnOwnedFlagPlatform(p) ? OWNED_FLAG_MOVE_MULTIPLIER : 1;
+    const targetVx = input.moveX * MOVE_MAX_SPEED * moveRate;
     if (p.wallJumpLockTimer <= 0) {
       const reversing = Math.abs(targetVx) > 10 && Math.sign(targetVx) !== Math.sign(p.vx) && Math.abs(p.vx) > 20;
       const baseAccel = p.onGround
@@ -713,6 +719,20 @@ export class GameWorld {
     }
   }
 
+  private isOnOwnedFlagPlatform(p: PlayerState): boolean {
+    if (!p.onGround) return false;
+
+    const halfWidth = p.width * 0.5;
+    const row = Math.floor((p.y + p.height * 0.5 + 2) / TILE_SIZE);
+    const leftCol = Math.floor((p.x - halfWidth + 3) / TILE_SIZE);
+    const rightCol = Math.floor((p.x + halfWidth - 3) / TILE_SIZE);
+    for (let col = leftCol; col <= rightCol; col++) {
+      const index = row * this.map.cols + col;
+      if (this.map.flagControlled[index] && this.tileOwners[index] === p.team) return true;
+    }
+    return false;
+  }
+
   private paintContactTiles(p: PlayerState) {
     const halfW = p.width * 0.5;
     const halfH = p.height * 0.5;
@@ -764,12 +784,8 @@ export class GameWorld {
     }
   }
 
-  private isFlagShootableBy(flag: FlagState, team: TeamId): boolean {
-    return team === 1 ? flag.progress < flag.maxProgress : flag.progress > -flag.maxProgress;
-  }
-
   private applyFlagHit(flag: FlagState, team: TeamId, amount: number, actor?: PlayerState) {
-    if (!this.isFlagShootableBy(flag, team)) return;
+    if (!isFlagShootableBy(flag, team)) return;
     const dir = team === 1 ? 1 : -1;
     flag.progress = Math.max(-flag.maxProgress, Math.min(flag.maxProgress, flag.progress + dir * amount));
     flag.hitFlash = 0.2;
@@ -850,19 +866,7 @@ export class GameWorld {
     if (bestEnemy) {
       aimTarget = bestEnemy;
     } else {
-      let bestFlagDist = def.aimRange + 20;
-      for (const flag of this.flags) {
-        if (!this.isFlagShootableBy(flag, p.team)) continue;
-        const targetY = (flag.row + 1) * TILE_SIZE - (flag.size === 'large' ? 28 : 20);
-        const dx = flag.x - p.x;
-        const dy = targetY - p.y;
-        if (dx * p.facing < -24) continue;
-        const dist = distance(dx, dy);
-        if (dist < bestFlagDist && Math.abs(dy) < 160) {
-          bestFlagDist = dist;
-          aimTarget = { x: flag.x, y: targetY };
-        }
-      }
+      aimTarget = findFlagAimTarget(p, this.flags, def.aimRange);
     }
 
     const baseAngle = aimTarget
@@ -1008,7 +1012,7 @@ export class GameWorld {
       }
 
       for (const flag of this.flags) {
-        if (hitFlags.has(flag.id) || !this.isFlagShootableBy(flag, p.team)) continue;
+        if (hitFlags.has(flag.id) || !isFlagShootableBy(flag, p.team)) continue;
         const baseY = (flag.row + 1) * TILE_SIZE;
         const halfW = (flag.size === 'large' ? 26 : 18) + 6;
         const topY = baseY - (flag.size === 'large' ? 64 : 44) - 6;
@@ -1211,7 +1215,7 @@ export class GameWorld {
       }
 
       for (const flag of this.flags) {
-        if (!this.isFlagShootableBy(flag, proj.team)) continue;
+        if (!isFlagShootableBy(flag, proj.team)) continue;
         const baseY = (flag.row + 1) * TILE_SIZE;
         const halfW = (flag.size === 'large' ? 26 : 18) + proj.radius;
         const topY = baseY - (flag.size === 'large' ? 64 : 44) - proj.radius;
@@ -1370,7 +1374,7 @@ export class GameWorld {
     this.paintRadius(b.x, b.y, b.blastRadius, b.team, owner, true);
 
     for (const flag of this.flags) {
-      if (this.isFlagShootableBy(flag, b.team) && distance(flag.x - b.x, flag.y - b.y) <= b.blastRadius) {
+      if (isFlagShootableBy(flag, b.team) && distance(flag.x - b.x, flag.y - b.y) <= b.blastRadius) {
         this.applyFlagHit(flag, b.team, 10, owner);
       }
     }
