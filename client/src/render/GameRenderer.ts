@@ -1,4 +1,4 @@
-import { getMapById, parseMap, TILE_SIZE, type ParsedMap } from '@shared/maps';
+import { getMapById, parseMap, TILE_SIZE, type MapDef, type ParsedMap } from '@shared/maps';
 import type {
   BombState,
   FlagState,
@@ -138,9 +138,8 @@ export class GameRenderer {
    * 彻底根治 iOS Safari / 微信浏览器地址栏伸缩或首帧未稳定导致的画面纵向拉伸
    */
   private syncCanvasSize() {
-    const rect = this.canvas.getBoundingClientRect();
-    const cw = Math.round(rect.width);
-    const ch = Math.round(rect.height);
+    const cw = this.canvas.clientWidth;
+    const ch = this.canvas.clientHeight;
     if (cw <= 0 || ch <= 0) return;
 
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -163,8 +162,8 @@ export class GameRenderer {
     }
   }
 
-  public loadMap(mapId: string) {
-    this.map = parseMap(getMapById(mapId));
+  public loadMap(map: string | MapDef) {
+    this.map = parseMap(typeof map === 'string' ? getMapById(map) : map);
     this.tileOwners = new Uint8Array(this.map.cols * this.map.rows);
     this.tilePopTimer = new Float32Array(this.map.cols * this.map.rows);
     this.particles = [];

@@ -1,5 +1,9 @@
 import type { PlayerInput } from '@shared/types';
 
+const PLAY_KEYS = new Set([
+  'ArrowLeft', 'ArrowRight', 'ArrowUp', 'Space', 'KeyA', 'KeyD', 'KeyW', 'KeyE', 'KeyJ', 'ShiftLeft',
+]);
+
 /**
  * 极速低延迟双指多点触控 + PC 键盘统一输入控制器
  * - 极小死区 (3px) + 快速满速曲线，手指微动即刻满速响应，零拖拽粘滞
@@ -22,50 +26,63 @@ export class TouchController {
   private joyKnob: HTMLElement | null = null;
   private jumpBtn: HTMLElement | null = null;
   private bombBtn: HTMLElement | null = null;
-  private onInteract?: () => void;
+  private controlListeners?: AbortController;
 
-  private boundKeyDown: (e: KeyboardEvent) => void;
-  private boundKeyUp: (e: KeyboardEvent) => void;
-
-  constructor(onInteract?: () => void) {
-    this.onInteract = onInteract;
-    this.boundKeyDown = (e) => {
-      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'Space', 'KeyA', 'KeyD', 'KeyW', 'KeyE', 'KeyJ'].includes(e.code)) {
-        this.keys.add(e.code);
-        this.onInteract?.();
-      }
-    };
-    this.boundKeyUp = (e) => {
-      this.keys.delete(e.code);
-    };
-    window.addEventListener('keydown', this.boundKeyDown);
-    window.addEventListener('keyup', this.boundKeyUp);
-  }
+  constructor(private readonly onInteract?: () => void) {}
 
   public bindControls(
     joyZone: HTMLElement,
     joyBase: HTMLElement,
     joyKnob: HTMLElement,
     jumpBtn: HTMLElement,
-    bombBtn: HTMLElement
+    bombBtn: HTMLElement,
+    isRotated: () => boolean = () => false,
+    onWeaponShortcut?: (index: number) => void,
   ) {
     this.joyZone = joyZone;
     this.joyBase = joyBase;
     this.joyKnob = joyKnob;
     this.jumpBtn = jumpBtn;
     this.bombBtn = bombBtn;
+    this.controlListeners?.abort();
+    this.controlListeners = new AbortController();
+    const { signal } = this.controlListeners;
+
+    window.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+      const target = e.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, select, textarea') ||
+          (e.code === 'Space' && target.matches('button')))) return;
+
+      if (onWeaponShortcut && /^[1-6]$/.test(e.key)) {
+        e.preventDefault();
+        if (!e.repeat) onWeaponShortcut(Number(e.key) - 1);
+      } else if (PLAY_KEYS.has(e.code)) {
+        if (e.code !== 'ShiftLeft') e.preventDefault();
+        this.keys.add(e.code);
+        this.onInteract?.();
+      }
+    }, { signal });
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code), { signal });
+    window.addEventListener('blur', () => this.reset(), { signal });
 
     const maxRadius = 38;
     // 快速满速阈值：横向滑动 14px 即达满速，彻底消除“起步慢半拍”感觉
     const fullSpeedDx = 14;
+    const joyPoint = (clientX: number, clientY: number) => {
+      const rect = joyZone.getBoundingClientRect();
+      return isRotated()
+        ? { x: clientY - rect.top, y: rect.right - clientX }
+        : { x: clientX - rect.left, y: clientY - rect.top };
+    };
 
     const startJoy = (clientX: number, clientY: number, id: number) => {
       this.onInteract?.();
       this.joyTouchId = id;
       this.joyActive = true;
-      const rect = joyZone.getBoundingClientRect();
-      this.joyOriginX = clientX - rect.left;
-      this.joyOriginY = clientY - rect.top;
+      const point = joyPoint(clientX, clientY);
+      this.joyOriginX = point.x;
+      this.joyOriginY = point.y;
       this.joyMoveX = 0;
       joyBase.style.left = `${this.joyOriginX}px`;
       joyBase.style.top = `${this.joyOriginY}px`;
@@ -75,9 +92,7 @@ export class TouchController {
 
     const moveJoy = (clientX: number, clientY: number) => {
       if (!this.joyActive) return;
-      const rect = joyZone.getBoundingClientRect();
-      const curX = clientX - rect.left;
-      const curY = clientY - rect.top;
+      const { x: curX, y: curY } = joyPoint(clientX, clientY);
       let dx = curX - this.joyOriginX;
       const dy = curY - this.joyOriginY;
 
@@ -155,13 +170,13 @@ export class TouchController {
     // 鼠标拖拽模拟摇杆
     joyZone.addEventListener('mousedown', (e) => {
       startJoy(e.clientX, e.clientY, -1);
-    });
+    }, { signal });
     window.addEventListener('mousemove', (e) => {
       if (this.joyTouchId === -1) moveJoy(e.clientX, e.clientY);
-    });
+    }, { signal });
     window.addEventListener('mouseup', () => {
       if (this.joyTouchId === -1) endJoy();
-    });
+    }, { signal });
 
     this.bindButton(jumpBtn, (pressed) => {
       this.touchJump = pressed;
@@ -236,5 +251,12 @@ export class TouchController {
     this.joyBase?.classList.remove('active');
     this.jumpBtn?.classList.remove('pressed');
     this.bombBtn?.classList.remove('pressed');
+  }
+
+  public unbindControls() {
+    this.reset();
+    this.controlListeners?.abort();
+    this.controlListeners = undefined;
+    this.joyZone = this.joyBase = this.joyKnob = this.jumpBtn = this.bombBtn = null;
   }
 }

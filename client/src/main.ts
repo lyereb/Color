@@ -1,16 +1,22 @@
+/// <reference types="vite/client" />
 import './style.css';
 import { GameWorld } from '@shared/engine/GameWorld';
 import { getMapById, MAPS } from '@shared/maps';
-import type { RoomState, SkinId, WorldEvent, WorldSnapshot } from '@shared/types';
+import type { SkinId, WorldEvent, WorldSnapshot } from '@shared/types';
 import { SoundEngine } from './audio/SoundEngine';
 import { TouchController } from './input/TouchController';
-import { NetClient } from './net/NetClient';
+import { PK_EVENT, PK_MAP, PkRoundError, WhackPkRound } from './net/WhackPkRound';
+import type { RoundContext, RoundPlayContext } from 'whack-game-sdk';
 import { preloadCharacterSprites } from './render/AvatarRenderer';
 import { GameRenderer } from './render/GameRenderer';
+import { createSandboxWorld, SANDBOX_MAP } from './Sandbox';
 import { applyMatchReward, loadProfile, saveProfile } from './storage';
-import { UIManager } from './ui/UIManager';
+import { UIManager, type SandboxControls } from './ui/UIManager';
 
-type AppMode = 'menu' | 'multi_entry' | 'lobby' | 'solo_playing' | 'net_playing' | 'result';
+type AppMode = 'menu' | 'solo_playing' | 'result' |
+  'sandbox_playing' | 'pk_lobby' | 'pk_select' | 'pk_playing';
+
+const SANDBOX_ENABLED = import.meta.env.DEV || import.meta.env.MODE === 'debug';
 
 class ColorClashApp {
   private profile = loadProfile();
@@ -18,30 +24,32 @@ class ColorClashApp {
   private sound: SoundEngine;
   private input: TouchController;
   private ui: UIManager;
-  private net: NetClient;
+  private shell = document.getElementById('game-shell') as HTMLElement;
+  private uiRoot = document.getElementById('ui-root') as HTMLElement;
+  private portrait = window.matchMedia('(orientation: portrait)');
 
   private mode: AppMode = 'menu';
   private localWorld: GameWorld | null = null;
   private latestSnap: WorldSnapshot | null = null;
   private myPlayerId = 'local_p1';
-  private currentRoom: RoomState | null = null;
-  private resultShownForMatch = false;
   private lastCountdownBeep = 11;
 
   private lastFrameTime = performance.now();
   private accumulator = 0;
-  private netInputTimer = 0;
+  private pk?: { id: string; round: WhackPkRound; updateSelection: ReturnType<UIManager['showPkSelection']> };
+  private pkPlay?: { reportScore: (score: number) => void; resolve: () => void; reject: (error: unknown) => void };
+  private pkStatus?: HTMLElement | null;
+  private sandboxStage?: HTMLElement;
 
   constructor() {
     const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
-    const uiRoot = document.getElementById('ui-root') as HTMLElement;
 
     preloadCharacterSprites();
     this.renderer = new GameRenderer(canvas);
     this.sound = new SoundEngine(this.profile.muted);
     this.input = new TouchController(() => this.sound.unlock());
 
-    this.ui = new UIManager(uiRoot, {
+    this.ui = new UIManager(this.uiRoot, {
       onSelectSkin: (skin) => {
         this.sound.unlock();
         this.profile.selectedSkin = skin;
@@ -64,80 +72,15 @@ class ColorClashApp {
         this.sound.unlock();
         this.startSoloMatch();
       },
-      onOpenMultiplayer: () => {
-        this.sound.unlock();
-        this.mode = 'multi_entry';
-        this.ui.showMultiplayerEntry();
-      },
-      onCreateRoom: () => {
-        this.connectAndRun(() => {
-          this.net.createRoom(this.profile.name, this.getPlayableSkin(), MAPS[0].id);
-        });
-      },
-      onJoinRoom: (code) => {
-        this.connectAndRun(() => {
-          this.net.joinRoom(code, this.profile.name, this.getPlayableSkin());
-        });
-      },
-      onSwitchSlot: (slotIndex) => this.net.switchSlot(slotIndex),
-      onRoomStartMatch: () => this.net.startMatch(),
-      onLeaveRoom: () => {
-        this.net.leaveRoom();
-        this.currentRoom = null;
-        this.returnToMenu();
-      },
+      onStartSandbox: SANDBOX_ENABLED ? () => this.startSandbox() : undefined,
       onExitMatch: () => {
-        if (this.mode === 'net_playing') {
-          this.net.leaveRoom();
-          this.currentRoom = null;
-        }
-        this.returnToMenu();
-      },
-      onPlayAgain: () => {
-        if (this.currentRoom) {
-          this.mode = 'lobby';
-          this.sound.setBgmMode('lobby');
-          this.ui.showRoomLobby(this.currentRoom, this.net.playerId);
+        if (this.sandboxStage) {
+          this.leavePkSandbox();
         } else {
-          this.startSoloMatch();
+          this.returnToMenu();
         }
       },
-    });
-
-    this.net = new NetClient({
-      onConnect: (pid) => {
-        this.myPlayerId = pid;
-      },
-      onDisconnect: () => {
-        if (this.mode === 'lobby' || this.mode === 'net_playing') {
-          this.currentRoom = null;
-          this.returnToMenu('与联机服务器断开连接');
-        }
-      },
-      onRoomState: (room) => {
-        this.currentRoom = room;
-        if (this.mode !== 'net_playing' && this.mode !== 'result') {
-          this.mode = 'lobby';
-          this.ui.showRoomLobby(room, this.net.playerId);
-        }
-      },
-      onRoomError: (msg) => {
-        this.mode = 'multi_entry';
-        this.ui.showMultiplayerEntry(msg);
-      },
-      onMatchStarted: (mapId, _slotIdx, snap) => {
-        this.startNetMatch(mapId, snap);
-      },
-      onSnapshot: (snap) => {
-        if (this.mode !== 'net_playing') return;
-        this.latestSnap = snap;
-        this.renderer.applySnapshot(snap, (ev) => this.handleSoundEvent(ev), this.myPlayerId);
-        this.checkCountdownAndResult(snap, true);
-      },
-      onRoomClosed: (reason) => {
-        this.currentRoom = null;
-        this.returnToMenu(reason);
-      },
+      onPlayAgain: () => this.startSoloMatch(),
     });
 
     window.addEventListener('resize', () => this.renderer.resize());
@@ -153,14 +96,14 @@ class ColorClashApp {
     window.addEventListener('touchstart', wakeAudio, { passive: true });
     window.addEventListener('keydown', wakeAudio, { passive: true });
 
-    // 支持邀请链接 ?room=XXXX 直接加入 2V2 房间
-    const urlRoom = new URLSearchParams(window.location.search).get('room');
-    if (urlRoom) {
-      this.mode = 'multi_entry';
-      this.ui.showMultiplayerEntry('正在加入好友的 2V2 房间...');
-      this.connectAndRun(() => {
-        this.net.joinRoom(urlRoom, this.profile.name, this.getPlayableSkin());
-      });
+    const params = new URLSearchParams(location.search);
+    const isPkEntry = ['pk', 'group_id', 'game_id', 'chat_room_id', 'id'].some((key) => params.has(key));
+    if (isPkEntry) {
+      this.mode = 'pk_lobby';
+      this.shell.remove();
+      document.body.classList.add('sdk-pk');
+      this.portrait.addEventListener('change', () => this.input.reset());
+      void this.bootPk();
     } else {
       this.returnToMenu();
     }
@@ -168,33 +111,183 @@ class ColorClashApp {
     requestAnimationFrame(this.loop);
   }
 
+  private async bootPk() {
+    const root = document.getElementById('app')!;
+    try {
+      const { createGameSdkFromConfig, RESULT_RULE_CODES } = await import('./net/whackSdk');
+      const sdk = await createGameSdkFromConfig({
+        root,
+        orientation: 'landscape',
+        requireCommunityRoom: true,
+        game: {
+          prepare: (context) => this.preparePk(context, RESULT_RULE_CODES.SCORE),
+          start: (context) => this.startPk(context, RESULT_RULE_CODES.SCORE, () => sdk.reconnect()),
+          stop: () => this.stopPk(),
+        },
+        onMessage: ({ type, roundId, senderId, payload }) => {
+          if (type === PK_EVENT && this.pk && roundId === this.pk.id) this.pk.round.receive(senderId, payload);
+        },
+        onError: (error, operation) => {
+          console.warn(`[WhackGameSDK] ${operation}: ${error.message}`);
+          if (operation !== 'startGame' && operation !== 'prepareGame') return;
+          const waiting = root.querySelector('.whack-settlement[data-status="waiting"]');
+          const title = waiting?.querySelector('.whack-settlement-status');
+          const message = waiting?.querySelector('.whack-settlement-message');
+          if (title) title.textContent = '本局未能完成';
+          if (message) {
+            message.setAttribute('role', 'alert');
+            message.textContent = error instanceof PkRoundError ? error.message : '启动或同步对战失败。';
+          }
+        },
+      });
+      sdk.start();
+      if (SANDBOX_ENABLED) this.addPkSandboxEntry(root);
+    } catch (error) {
+      console.error(error);
+      const message = document.createElement('p');
+      message.className = 'pk-start-error';
+      message.textContent = '游戏大厅加载失败，请重新进入房间。';
+      root.append(message);
+    }
+  }
+
+  private preparePk(context: RoundContext, scoreType: string) {
+    if (this.sandboxStage) this.leavePkSandbox();
+    const { localSlot, players, resultRules } = context.payload;
+    const blue = players?.[0];
+    const orange = players?.[1];
+    if ((localSlot !== 0 && localSlot !== 1) || !blue?.id || !orange?.id || blue.id === orange.id) {
+      throw new PkRoundError('PK 需要两个有效的真人席位。');
+    }
+    if (resultRules?.length !== 1 || resultRules[0].rule_code !== scoreType) {
+      throw new PkRoundError('PK 房间需要配置一项 SCORE 结算规则。');
+    }
+    const round = new WhackPkRound(context.roundId, [blue, orange], localSlot, this.getPlayableSkin());
+    context.container.append(this.shell);
+    this.renderer.loadMap(PK_MAP.id);
+    this.renderer.renderMenuBackdrop(PK_MAP.theme, 0);
+    this.myPlayerId = round.playerId;
+    this.mode = 'pk_select';
+    this.lastCountdownBeep = 11;
+    this.sound.setBattleUrgent(false);
+    const updateSelection = this.ui.showPkSelection(round.localTeam, round.selectedSkin, (skin) => {
+      if (performance.now() >= round.selectionEndsAt) return;
+      this.sound.unlock();
+      round.selectedSkin = skin;
+    });
+    this.pk = { id: context.roundId, round, updateSelection };
+  }
+
+  private startPk(context: RoundPlayContext, scoreType: string, reconnect: () => void) {
+    const pk = this.pk;
+    if (pk?.id !== context.roundId) return Promise.reject(new Error('PK 选角界面尚未准备好。'));
+    pk.round.start(performance.now(), context.send, reconnect);
+    pk.updateSelection(10, true, '倒计时结束后自动开战');
+    this.sound.setBgmMode('lobby');
+    return new Promise<void>((resolve, reject) => {
+      this.pkPlay = { reportScore: (score) => context.finish({ scores: [{ type: scoreType, score }] }), resolve, reject };
+    });
+  }
+
+  private stopPk() {
+    this.pkPlay?.resolve();
+    this.pkPlay = undefined;
+    this.pk = undefined;
+    this.pkStatus = undefined;
+    this.latestSnap = null;
+    this.mode = 'pk_lobby';
+    this.input.unbindControls();
+    this.uiRoot.replaceChildren();
+    this.shell.remove();
+    this.sound.setBgmMode('none');
+  }
+
+  private addPkSandboxEntry(root: HTMLElement) {
+    const toolbar = root.querySelector('.whack-duel-toolbar');
+    const sdkShell = toolbar?.closest('.whack-sdk');
+    if (!toolbar || !sdkShell) return;
+    toolbar.classList.add('sandbox-lobby-toolbar');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'whack-sdk-button sandbox-lobby-button';
+    button.textContent = '武器沙盒';
+    button.addEventListener('click', () => {
+      if (this.mode !== 'pk_lobby') return;
+      const stage = document.createElement('div');
+      stage.className = 'whack-sdk-game sandbox-stage';
+      stage.append(this.shell);
+      sdkShell.append(stage);
+      this.sandboxStage = stage;
+      this.startSandbox();
+      this.renderer.resize();
+    });
+    toolbar.append(button);
+  }
+
+  private leavePkSandbox() {
+    this.mode = 'pk_lobby';
+    this.localWorld = null;
+    this.latestSnap = null;
+    this.input.unbindControls();
+    this.uiRoot.replaceChildren();
+    this.shell.remove();
+    this.sandboxStage?.remove();
+    this.sandboxStage = undefined;
+    this.sound.setBgmMode('none');
+  }
+
+  private renderPk(now: number, dt: number) {
+    const pk = this.pk;
+    if (!pk) return;
+    const { round, updateSelection } = pk;
+    try {
+      round.advance(now, this.input.getInput());
+      if (!round.world) {
+        this.renderer.renderMenuBackdrop(PK_MAP.theme, dt);
+        if (Number.isFinite(round.selectionEndsAt)) {
+          const seconds = Math.max(0, Math.ceil((round.selectionEndsAt - now) / 1000));
+          updateSelection(seconds, seconds > 0, seconds > 0 ? '倒计时结束后自动开战' : '正在同步对手角色…');
+        }
+        return;
+      }
+
+      if (this.mode === 'pk_select') {
+        this.mode = 'pk_playing';
+        this.mountControls(false);
+        this.sound.setBgmMode('battle');
+      }
+      const snap = round.world.getSnapshot(false);
+      this.latestSnap = snap;
+      this.renderer.applySnapshot(snap, (ev) => this.handleSoundEvent(ev), this.myPlayerId);
+      const localPlayer = round.getPredictedLocalPlayer();
+      const renderSnap = localPlayer
+        ? { ...snap, players: snap.players.map((player) => player.id === localPlayer.id ? localPlayer : player) }
+        : snap;
+      this.renderer.renderWorld(renderSnap, this.myPlayerId, dt);
+      this.ui.updateHUD(snap, this.myPlayerId, this.sound.isMuted());
+      this.checkBattleCountdown(snap);
+      if (this.pkStatus) this.pkStatus.hidden = !round.synchronizing;
+      if (round.score !== undefined) this.pkPlay?.reportScore(round.score);
+    } catch (error) {
+      this.pkPlay?.reject(error);
+    }
+  }
+
   private getPlayableSkin(): SkinId {
     return this.profile.selectedSkin || 'duck';
   }
 
-  private connectAndRun(action: () => void) {
-    this.net
-      .connect()
-      .then(action)
-      .catch((err: Error) => {
-        this.mode = 'multi_entry';
-        this.ui.showMultiplayerEntry(err.message);
-      });
-  }
-
-  private returnToMenu(notice?: string) {
+  private returnToMenu() {
     this.mode = 'menu';
     this.localWorld = null;
     this.latestSnap = null;
-    this.input.reset();
+    this.input.unbindControls();
     this.sound.setBgmMode('lobby');
-    this.ui.showMenu(this.profile, this.sound.isMuted(), notice);
+    this.ui.showMenu(this.profile, this.sound.isMuted());
   }
 
   private startSoloMatch() {
-    this.currentRoom = null;
     this.myPlayerId = 'local_p1';
-    this.resultShownForMatch = false;
     this.lastCountdownBeep = 11;
 
     const skin = this.getPlayableSkin();
@@ -212,25 +305,31 @@ class ColorClashApp {
     this.sound.setBgmMode('battle');
   }
 
-  private startNetMatch(mapId: string, snap: WorldSnapshot) {
-    this.localWorld = null;
-    this.myPlayerId = this.net.playerId;
-    this.resultShownForMatch = false;
-    this.lastCountdownBeep = 11;
-
-    this.renderer.loadMap(mapId);
-    this.latestSnap = snap;
-    this.renderer.applySnapshot(snap);
-
-    this.mode = 'net_playing';
-    this.mountControls();
+  private startSandbox() {
+    if (!SANDBOX_ENABLED) return;
+    this.sound.unlock();
+    this.myPlayerId = 'local_p1';
+    this.accumulator = 0;
+    const world = createSandboxWorld(this.myPlayerId, this.profile.name, this.getPlayableSkin());
+    this.localWorld = world;
+    this.renderer.loadMap(SANDBOX_MAP);
+    this.latestSnap = world.getSnapshot(true);
+    this.renderer.applySnapshot(this.latestSnap);
+    this.mode = 'sandbox_playing';
+    this.mountControls(true, {
+      weapon: world.players[0].weapon,
+      onWeaponChange: (weapon) => world.equipSandboxWeapon(this.myPlayerId, weapon),
+    });
+    this.sound.setBattleUrgent(false);
     this.sound.setBgmMode('battle');
   }
 
-  private mountControls() {
+  private mountControls(allowExit = true, sandbox?: SandboxControls) {
     this.input.reset();
-    const els = this.ui.mountBattleHUD(this.sound.isMuted());
-    this.input.bindControls(els.joyZone, els.joyBase, els.joyKnob, els.jumpBtn, els.bombBtn);
+    const els = this.ui.mountBattleHUD(this.sound.isMuted(), allowExit, sandbox);
+    this.pkStatus = els.syncStatus;
+    this.input.bindControls(els.joyZone, els.joyBase, els.joyKnob, els.jumpBtn, els.bombBtn,
+      () => (!allowExit || !!this.sandboxStage) && this.portrait.matches, els.onWeaponShortcut);
   }
 
   private handleSoundEvent(ev: WorldEvent) {
@@ -283,7 +382,7 @@ class ColorClashApp {
     }
   }
 
-  private checkCountdownAndResult(snap: WorldSnapshot, isMultiplayer: boolean) {
+  private checkBattleCountdown(snap: WorldSnapshot) {
     if (snap.phase === 'playing') {
       const sec = Math.ceil(snap.timeLeft);
       if (sec <= 10 && sec > 0) {
@@ -294,11 +393,13 @@ class ColorClashApp {
         }
       }
     }
+  }
 
-    if (snap.phase === 'finished' && !this.resultShownForMatch) {
-      this.resultShownForMatch = true;
+  private updateSoloResult(snap: WorldSnapshot) {
+    this.checkBattleCountdown(snap);
+    if (snap.phase === 'finished') {
       this.mode = 'result';
-      this.input.reset();
+      this.input.unbindControls();
       this.sound.setBgmMode('lobby');
 
       const me = snap.players.find((p) => p.id === this.myPlayerId) ?? snap.players[0];
@@ -313,7 +414,7 @@ class ColorClashApp {
       const isMvp = sorted[0]?.id === me.id;
       const reward = applyMatchReward(this.profile, won, isDraw, isMvp);
 
-      this.ui.showResult(snap, this.myPlayerId, reward.pointsDelta, isMultiplayer);
+      this.ui.showResult(snap, this.myPlayerId, reward.pointsDelta);
     }
   }
 
@@ -321,11 +422,13 @@ class ColorClashApp {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTime) / 1000));
     this.lastFrameTime = now;
 
-    if (this.mode === 'menu' || this.mode === 'multi_entry' || this.mode === 'lobby') {
+    if (this.mode === 'pk_select' || this.mode === 'pk_playing') {
+      this.renderPk(now, dt);
+    } else if (this.mode === 'menu') {
       const theme = getMapById(this.profile.selectedMapId).theme;
       this.renderer.renderMenuBackdrop(theme, dt);
       this.ui.tickPreview(dt);
-    } else if (this.mode === 'solo_playing' && this.localWorld) {
+    } else if ((this.mode === 'solo_playing' || this.mode === 'sandbox_playing') && this.localWorld) {
       const playerInput = this.input.getInput();
       this.localWorld.setPlayerInput(this.myPlayerId, playerInput);
 
@@ -342,15 +445,7 @@ class ColorClashApp {
       this.renderer.applySnapshot(snap, (ev) => this.handleSoundEvent(ev), this.myPlayerId);
       this.renderer.renderWorld(snap, this.myPlayerId, dt);
       this.ui.updateHUD(snap, this.myPlayerId, this.sound.isMuted());
-      this.checkCountdownAndResult(snap, false);
-    } else if (this.mode === 'net_playing' && this.latestSnap) {
-      this.netInputTimer += dt;
-      if (this.netInputTimer >= 1 / 30) {
-        this.netInputTimer = 0;
-        this.net.sendInput(this.input.getInput());
-      }
-      this.renderer.renderWorld(this.latestSnap, this.myPlayerId, dt);
-      this.ui.updateHUD(this.latestSnap, this.myPlayerId, this.sound.isMuted());
+      if (this.mode === 'solo_playing') this.updateSoloResult(snap);
     } else if (this.mode === 'result' && this.latestSnap) {
       this.renderer.renderWorld(this.latestSnap, this.myPlayerId, dt);
       this.ui.tickPreview(dt);

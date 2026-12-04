@@ -1,37 +1,35 @@
 @echo off
 chcp 65001 >nul
-title 色块大战 2V2 - 一键启动服务
+setlocal
+pushd "%~dp0" || exit /b 1
+title 色块大战 3V3 - 本地网页预览
 
 echo ==================================================
-echo      色块大战 2V2 手机端 H5 涂色竞技小游戏
+echo      色块大战 3V3 手机端 H5 涂色竞技小游戏
 echo ==================================================
 echo.
 
-where node >nul 2>nul
-if %errorlevel% neq 0 (
-  echo [错误] 未检测到 Node.js，请先安装 Node.js (建议 v18+): https://nodejs.org/
-  pause
-  exit /b 1
-)
+where node >nul 2>nul || goto missing_node
 
-if not exist "node_modules" (
-  echo [1/2] 首次运行，正在自动安装运行依赖...
-  call npm.cmd install
-  if %errorlevel% neq 0 (
-    echo [错误] 依赖安装失败，请检查网络连接。
-    pause
-    exit /b 1
-  )
-)
+if exist "node_modules\.bin\vite.cmd" goto build
+echo [1/2] 首次运行，正在安装依赖...
+call npm.cmd ci || goto failed
 
-if not exist "dist\index.html" (
-  echo [2/2] 正在构建生产版前端页面...
-  call npm.cmd run build
-)
+:build
+echo [2/2] 正在构建网页...
+call npm.cmd run build || goto failed
 
 echo.
-echo 正在启动单端口 H5 + 2V2 联机房间服务 (默认端口 3000)...
-echo 启动后，确保手机与电脑连在同一 Wi-Fi，用手机浏览器打开下方局域网地址即可开玩！
+echo 正在启动网页预览。请打开 http://localhost:3000/
 echo.
-call npm.cmd run start
+call npm.cmd run start || goto failed
+popd
+exit /b 0
+
+:missing_node
+echo [错误] 未检测到 Node.js，请先安装 Node.js 18 或更新版本 https://nodejs.org/
+
+:failed
+popd
 pause
+exit /b 1

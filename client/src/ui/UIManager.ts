@@ -1,7 +1,7 @@
-import { MAPS } from '@shared/maps';
 import { getRankInfo, SKIN_MAP, SKINS } from '@shared/skins';
-import type { RoomState, SkinId, TeamId, WorldSnapshot } from '@shared/types';
-import { WEAPON_MAP } from '@shared/weapons';
+import type { SkinId, TeamId, WeaponType, WorldSnapshot } from '@shared/types';
+import { SANDBOX_PAINT_INTERVAL } from '@shared/engine/GameWorld';
+import { WEAPON_MAP, WEAPONS, type ActiveWeaponType } from '@shared/weapons';
 import { drawCartoonAvatar } from '../render/AvatarRenderer';
 import { TEAM_COLORS } from '../render/ThemeConfig';
 import type { PlayerProfile } from '../storage';
@@ -12,14 +12,14 @@ export interface UIActions {
   onChangeName: (name: string) => void;
   onToggleMute: () => void;
   onStartSolo: () => void;
-  onOpenMultiplayer: () => void;
-  onCreateRoom: () => void;
-  onJoinRoom: (code: string) => void;
-  onSwitchSlot: (slotIndex: number) => void;
-  onRoomStartMatch: () => void;
-  onLeaveRoom: () => void;
+  onStartSandbox?: () => void;
   onExitMatch: () => void;
   onPlayAgain: () => void;
+}
+
+export interface SandboxControls {
+  weapon: WeaponType;
+  onWeaponChange: (weapon: ActiveWeaponType) => void;
 }
 
 export class UIManager {
@@ -90,12 +90,17 @@ export class UIManager {
       if (ctx) {
         const w = this.podiumCanvas.width;
         const h = this.podiumCanvas.height;
+        const count = this.podiumPlayers.length;
+        const xRatios = count === 1 ? [0.5] : count === 2 ? [0.34, 0.66] : [0.22, 0.5, 0.78];
+        const avatarScale = count >= 3 ? 1.75 : 2.0;
+        const shadowRx = count >= 3 ? 28 : 34;
         ctx.clearRect(0, 0, w, h);
         this.podiumPlayers.forEach((p, i) => {
-          const cx = w * (this.podiumPlayers.length === 1 ? 0.5 : i === 0 ? 0.34 : 0.66);
+          const cx = w * (xRatios[i] ?? (i + 1) / (count + 1));
+          const facing: 1 | -1 = i < count - 1 || count === 1 ? 1 : -1;
           ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
           ctx.beginPath();
-          ctx.ellipse(cx, h * 0.85, 34, 9, 0, 0, Math.PI * 2);
+          ctx.ellipse(cx, h * 0.85, shadowRx, 9, 0, 0, Math.PI * 2);
           ctx.fill();
 
           ctx.save();
@@ -103,12 +108,12 @@ export class UIManager {
           drawCartoonAvatar(ctx, {
             skin: p.skin,
             team: p.team,
-            facing: i === 0 ? 1 : -1,
+            facing,
             runCycle: this.previewTime * 5 + i,
             onGround: true,
             onWall: 0,
             celebrating: true,
-            scale: 2.0,
+            scale: avatarScale,
           });
           ctx.restore();
         });
@@ -116,7 +121,7 @@ export class UIManager {
     }
   }
 
-  public showMenu(profile: PlayerProfile, muted: boolean, notice?: string) {
+  public showMenu(profile: PlayerProfile, muted: boolean) {
     this.podiumCanvas = null;
     this.hudTimerEl = null;
 
@@ -147,7 +152,7 @@ export class UIManager {
             <h1 class="game-logo">色块大战</h1>
             <div class="game-tag">
               <span class="tag-dot-blue"></span>
-              <span>2V2 涂色竞技</span>
+              <span>3V3 涂色竞技</span>
               <span class="tag-dot-orange"></span>
             </div>
           </div>
@@ -167,8 +172,6 @@ export class UIManager {
             <button class="icon-btn" id="btn-mute" title="开关音乐与音效">${muted ? ICONS.soundOff : ICONS.soundOn}</button>
           </div>
         </div>
-
-        ${notice ? `<div class="error-toast" style="margin-top:4px">${notice}</div>` : ''}
 
         <div class="menu-landscape-body">
           <div class="showcase-card">
@@ -245,15 +248,12 @@ export class UIManager {
             </div>
 
             <div class="action-stack">
-              <div class="action-btn-row">
-                <button class="btn-primary" id="btn-solo">
-                  ${ICONS.play}<span>快速开玩 2V2</span>
-                </button>
-                <button class="btn-secondary" id="btn-multi">
-                  ${ICONS.team}<span>好友组队 / 联机</span>
-                </button>
-              </div>
-              <div class="tip-footer">6大角色专属染色武器 · 54格宽幅战场 · 射击拉锯夺旗</div>
+              <button class="btn-primary" id="btn-solo">
+                ${ICONS.play}<span>单人 3V3</span>
+              </button>
+              ${this.actions.onStartSandbox
+                ? '<button type="button" class="tip-footer sandbox-menu-button" id="btn-sandbox">武器沙盒</button>'
+                : '<div class="tip-footer">6大角色专属染色武器 · 54格宽幅战场 · 射击拉锯夺旗</div>'}
             </div>
           </div>
         </div>
@@ -398,183 +398,83 @@ export class UIManager {
     });
 
     this.root.querySelector('#btn-solo')?.addEventListener('click', () => this.actions.onStartSolo());
-    this.root.querySelector('#btn-multi')?.addEventListener('click', () => this.actions.onOpenMultiplayer());
+    this.root.querySelector('#btn-sandbox')?.addEventListener('click', () => this.actions.onStartSandbox?.());
   }
 
-  public showMultiplayerEntry(errorMsg?: string) {
-    this.previewCanvas = null;
-    this.podiumCanvas = null;
-
+  public showPkSelection(team: TeamId, initialSkin: SkinId, select: (skin: SkinId) => void) {
     this.root.innerHTML = `
-      <div class="screen">
-        <div class="top-bar">
-          <button class="icon-btn" id="btn-back-menu">${ICONS.back}</button>
-          <div style="font-size:16px;font-weight:900;background:var(--paper);border:3px solid var(--ink);border-radius:999px;padding:4px 16px;box-shadow:0 3px 0 var(--ink)">2V2 团队联机</div>
-          <div style="width:40px"></div>
-        </div>
-
-        <div class="multi-entry-grid">
-          <div class="panel-card">
-            <div style="font-size:15px;font-weight:900;color:var(--ink)">创建好友开黑房</div>
-            <div style="font-size:12px;color:#475569;font-weight:700;line-height:1.5;flex:1">
-              支持 2~4 名好友同场 2V2 组队或对抗！未满 4 人时，开局空位自动由智能 NPC 补齐。
-            </div>
-            <button class="btn-primary" id="btn-create-room">${ICONS.team}<span>创建 2V2 房间</span></button>
+      <section class="screen pk-selection" data-team="${team}">
+        <div class="pk-selection-card">
+          <header class="pk-selection-heading">
+            <div><p>${team === 1 ? '蓝队' : '红队'}</p><h1>选择角色</h1></div>
+            <span class="pk-selection-timer" aria-label="剩余选角时间">10</span>
+          </header>
+          <div class="pk-role-grid">
+            ${SKINS.map(({ id, name, weapon }) => `
+              <button type="button" class="pk-role" data-skin="${id}" disabled aria-pressed="${id === initialSkin}">
+                <img src="./sprites/chars/${id}_${team}.png" alt="" draggable="false" />
+                <strong>${name}</strong><small>${WEAPON_MAP[weapon].name}</small>
+              </button>
+            `).join('')}
           </div>
-
-          <div class="panel-card">
-            <div style="font-size:15px;font-weight:900;color:var(--ink)">输入房间号加入</div>
-            <div style="font-size:12px;color:#475569;font-weight:700;line-height:1.4">
-              向房主索要 4 位房间码，或直接打开好友分享的邀请链接。
-            </div>
-            <div class="join-row">
-              <input class="room-input" id="input-room-code" maxlength="4" placeholder="4位房间码" />
-              <button class="copy-btn" style="padding:0 18px;font-size:14px" id="btn-join-room">加入</button>
-            </div>
-            ${errorMsg ? `<div class="error-toast">${escapeHtml(errorMsg)}</div>` : ''}
-          </div>
+          <p class="pk-selection-status" aria-live="polite"></p>
         </div>
-      </div>
-    `;
+      </section>`;
 
-    this.root.querySelector('#btn-back-menu')?.addEventListener('click', () => this.actions.onLeaveRoom());
-    this.root.querySelector('#btn-create-room')?.addEventListener('click', () => this.actions.onCreateRoom());
-    this.root.querySelector('#btn-join-room')?.addEventListener('click', () => {
-      const code = (this.root.querySelector('#input-room-code') as HTMLInputElement)?.value ?? '';
-      if (code.trim().length > 0) {
-        this.actions.onJoinRoom(code);
-      }
-    });
-  }
-
-  public showRoomLobby(room: RoomState, myPlayerId: string, notice?: string) {
-    this.previewCanvas = null;
-    this.podiumCanvas = null;
-    const isHost = room.hostId === myPlayerId;
-    const blueSlots = room.slots.filter((s) => s.team === 1);
-    const orangeSlots = room.slots.filter((s) => s.team === 2);
-
-    const renderSlot = (slot: RoomState['slots'][number]) => {
-      const isMine = slot.playerId === myPlayerId;
-      const isEmpty = slot.playerId === null;
-      return `
-        <div class="slot-card ${isMine ? 'mine' : ''} ${isEmpty ? 'empty' : ''}" data-slot="${slot.slotIndex}">
-          <canvas class="mini-slot-canvas" data-skin="${slot.skin}" data-team="${slot.team}" width="56" height="56" style="width:34px;height:34px;flex-shrink:0"></canvas>
-          <div style="min-width:0;flex:1">
-            <div class="slot-name">${escapeHtml(slot.name)}${room.hostId === slot.playerId ? ' [房主]' : ''}</div>
-            <div class="slot-sub">${isEmpty ? '点击切换到此席位' : isMine ? '你在这里' : '已就绪'}</div>
-          </div>
-        </div>
-      `;
-    };
-
-    this.root.innerHTML = `
-      <div class="screen">
-        <div class="top-bar">
-          <button class="icon-btn" id="btn-leave-room">${ICONS.back}</button>
-          <div style="font-size:15px;font-weight:900;background:var(--paper);border:3px solid var(--ink);border-radius:999px;padding:4px 14px;box-shadow:0 3px 0 var(--ink)">2V2 组队大厅</div>
-          <div style="width:40px"></div>
-        </div>
-
-        <div class="panel-card lobby-panel-card">
-          <div class="lobby-head-row">
-            <div class="room-code-box">
-              <div>
-                <div style="font-size:10px;color:#64748b;font-weight:800">房间号（发给好友即可加入）</div>
-                <div class="room-code-val">${room.code}</div>
-              </div>
-              <button class="copy-btn" id="btn-copy-link">复制邀请链接</button>
-            </div>
-            <div class="arena-static-badge">
-              <span>对战场地：${MAPS[0].name}（54×22 宽幅夺旗场）</span>
-            </div>
-          </div>
-
-          ${notice ? `<div class="error-toast" style="background:#dcfce7;border-color:#16a34a;color:#166534">${notice}</div>` : ''}
-
-          <div class="teams-grid">
-            <div class="team-col blue">
-              <div class="team-col-title" style="color:${TEAM_COLORS[1].dark}">电光蓝队 (2人)</div>
-              ${blueSlots.map(renderSlot).join('')}
-            </div>
-            <div class="team-col orange">
-              <div class="team-col-title" style="color:${TEAM_COLORS[2].dark}">炽焰红队 (2人)</div>
-              ${orangeSlots.map(renderSlot).join('')}
-            </div>
-          </div>
-
-          ${
-            isHost
-              ? `<button class="btn-primary" id="btn-room-start">${ICONS.play}<span>开始 2V2 对决（空位补NPC）</span></button>`
-              : `<div style="text-align:center;font-size:13px;font-weight:900;color:var(--orange-dark);padding:4px 0">等待房主开启对局...</div>`
-          }
-        </div>
-      </div>
-    `;
-
-    this.root.querySelectorAll<HTMLCanvasElement>('.mini-slot-canvas').forEach((cv) => {
-      const ctx = cv.getContext('2d');
-      if (!ctx) return;
-      ctx.translate(28, 34);
-      drawCartoonAvatar(ctx, {
-        skin: (cv.dataset.skin as SkinId) || 'duck',
-        team: Number(cv.dataset.team) === 2 ? 2 : 1,
-        facing: 1,
-        runCycle: 0,
-        onGround: true,
-        onWall: 0,
-        scale: 1.05,
+    const timer = this.root.querySelector<HTMLElement>('.pk-selection-timer')!;
+    const status = this.root.querySelector<HTMLElement>('.pk-selection-status')!;
+    const buttons = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.pk-role'));
+    for (const button of buttons) {
+      button.addEventListener('click', () => {
+        select(button.dataset.skin as SkinId);
+        for (const role of buttons) role.setAttribute('aria-pressed', String(role === button));
       });
-    });
-
-    this.root.querySelector('#btn-leave-room')?.addEventListener('click', () => this.actions.onLeaveRoom());
-    this.root.querySelector('#btn-copy-link')?.addEventListener('click', () => {
-      const url = `${window.location.origin}${window.location.pathname}?room=${room.code}`;
-      navigator.clipboard?.writeText(url).catch(() => {});
-      const btn = this.root.querySelector('#btn-copy-link');
-      if (btn) btn.textContent = '已复制链接';
-    });
-
-    this.root.querySelectorAll<HTMLElement>('.slot-card.empty').forEach((el) => {
-      el.addEventListener('click', () => {
-        const idx = Number(el.dataset.slot);
-        this.actions.onSwitchSlot(idx);
-      });
-    });
-
-    if (isHost) {
-      this.root.querySelector('#btn-room-start')?.addEventListener('click', () => this.actions.onRoomStartMatch());
     }
+    return (seconds: number, active: boolean, message: string) => {
+      if (timer.textContent !== String(seconds)) timer.textContent = String(seconds);
+      if (status.textContent !== message) status.textContent = message;
+      for (const button of buttons) if (button.disabled === active) button.disabled = !active;
+    };
   }
 
-  public mountBattleHUD(muted: boolean) {
+  public mountBattleHUD(muted: boolean, allowExit = true, sandbox?: SandboxControls) {
     this.previewCanvas = null;
     this.podiumCanvas = null;
 
     this.root.innerHTML = `
       <div class="screen hud-screen">
         <div class="hud-top">
-          <div class="hud-center-cluster">
+          ${sandbox ? `<div class="sandbox-tools">
+            <label for="sandbox-weapon">武器</label>
+            <select id="sandbox-weapon">
+              ${WEAPONS.map((w) => `<option value="${w.id}" ${w.id === sandbox.weapon ? 'selected' : ''}>${w.name}</option>`).join('')}
+            </select>
+            <span>左侧地块每 ${SANDBOX_PAINT_INTERVAL} 秒变色</span>
+            <span class="sandbox-keyboard-hint">1–6 切枪</span>
+          </div>` : `<div class="hud-center-cluster">
             <div class="hud-team-group">
               <div class="hud-avatar-box team-1" id="hud-slot-0"></div>
               <div class="hud-avatar-box team-1" id="hud-slot-1"></div>
+              <div class="hud-avatar-box team-1" id="hud-slot-2"></div>
             </div>
             <div class="hud-timer" id="hud-timer">60</div>
             <div class="hud-team-group">
-              <div class="hud-avatar-box team-2" id="hud-slot-2"></div>
               <div class="hud-avatar-box team-2" id="hud-slot-3"></div>
+              <div class="hud-avatar-box team-2" id="hud-slot-4"></div>
+              <div class="hud-avatar-box team-2" id="hud-slot-5"></div>
             </div>
-          </div>
+          </div>`}
           <div class="hud-top-right">
-            <button class="hud-mini-btn" id="hud-btn-home" title="退出对局">${ICONS.home}</button>
+            ${allowExit ? `<button class="hud-mini-btn" id="hud-btn-home" title="退出对局">${ICONS.home}</button>` : ''}
             <button class="hud-mini-btn" id="hud-btn-mute" title="开关声音">${muted ? ICONS.soundOff : ICONS.soundOn}</button>
           </div>
         </div>
 
         <div class="kill-feed" id="hud-kill-feed"></div>
+        ${allowExit ? '' : '<div id="pk-sync-status" class="pk-sync-status" role="status" hidden>正在同步对手操作…</div>'}
 
         <div class="intro-banner" id="hud-intro-banner">
-          <h2>2V2 涂色开战!</h2>
+          <h2>3V3 涂色开战!</h2>
           <p>射击夺旗争夺平台 · 占领后就近复活</p>
         </div>
 
@@ -632,11 +532,17 @@ export class UIManager {
     this.hudRespawnKillerEl = this.root.querySelector('#hud-respawn-killer');
     this.hudRespawnNumEl = this.root.querySelector('#hud-respawn-num');
     this.hudRespawnCircleEl = this.root.querySelector('#hud-respawn-circle');
-    this.hudAvatarBoxes = [0, 1, 2, 3].map((i) => this.root.querySelector(`#hud-slot-${i}`) as HTMLElement);
+    this.hudAvatarBoxes = Array.from(this.root.querySelectorAll('.hud-avatar-box'));
 
     this.root.querySelector('#hud-btn-home')?.addEventListener('click', () => this.actions.onExitMatch());
     this.root.querySelector('#hud-btn-mute')?.addEventListener('click', () => {
       this.actions.onToggleMute();
+    });
+    const weaponSelect = this.root.querySelector<HTMLSelectElement>('#sandbox-weapon');
+    weaponSelect?.addEventListener('change', () => {
+      const weapon = WEAPONS.find((w) => w.id === weaponSelect.value);
+      if (weapon) sandbox?.onWeaponChange(weapon.id);
+      weaponSelect.blur();
     });
 
     return {
@@ -645,12 +551,17 @@ export class UIManager {
       joyKnob: this.root.querySelector('#joy-knob') as HTMLElement,
       jumpBtn: this.root.querySelector('#btn-jump') as HTMLElement,
       bombBtn: this.root.querySelector('#btn-bomb') as HTMLElement,
+      syncStatus: this.root.querySelector<HTMLElement>('#pk-sync-status'),
+      onWeaponShortcut: sandbox && weaponSelect ? (index: number) => {
+        const weapon = WEAPONS[index];
+        if (!weapon) return;
+        weaponSelect.value = weapon.id;
+        sandbox.onWeaponChange(weapon.id);
+      } : undefined,
     };
   }
 
   public updateHUD(snap: WorldSnapshot, myPlayerId: string, muted: boolean) {
-    if (!this.hudTimerEl) return;
-
     const muteBtn = this.root.querySelector<HTMLElement>('#hud-btn-mute');
     const desiredIcon = muted ? ICONS.soundOff : ICONS.soundOn;
     if (muteBtn && muteBtn.dataset.muted !== String(muted)) {
@@ -658,9 +569,11 @@ export class UIManager {
       muteBtn.innerHTML = desiredIcon;
     }
 
-    const sec = Math.ceil(snap.timeLeft);
-    this.hudTimerEl.textContent = String(sec);
-    this.hudTimerEl.classList.toggle('urgent', snap.phase === 'playing' && sec <= 10);
+    if (this.hudTimerEl) {
+      const sec = Math.ceil(snap.timeLeft);
+      this.hudTimerEl.textContent = String(sec);
+      this.hudTimerEl.classList.toggle('urgent', snap.phase === 'playing' && sec <= 10);
+    }
 
     if (this.hudIntroEl) {
       this.hudIntroEl.style.display = snap.phase === 'intro' ? 'block' : 'none';
@@ -671,9 +584,9 @@ export class UIManager {
       controls.style.display = snap.phase === 'settling' || snap.phase === 'finished' ? 'none' : 'block';
     }
 
-    // 4个顶部头像框状态
+    // 6个顶部头像框状态
     snap.players.forEach((p, i) => {
-      const box = this.hudAvatarBoxes[i];
+      const box = this.hudAvatarBoxes[p.slotIndex] ?? this.hudAvatarBoxes[i];
       if (!box) return;
       box.classList.toggle('dead', !p.alive);
       if (!box.dataset.rendered) {
@@ -767,12 +680,7 @@ export class UIManager {
     }
   }
 
-  public showResult(
-    snap: WorldSnapshot,
-    myPlayerId: string,
-    pointsDelta: number,
-    isMultiplayer: boolean
-  ) {
+  public showResult(snap: WorldSnapshot, myPlayerId: string, pointsDelta: number) {
     this.hudTimerEl = null;
     const me = snap.players.find((p) => p.id === myPlayerId) ?? snap.players[0];
     const myTeam = me.team;
@@ -839,7 +747,7 @@ export class UIManager {
 
               <div class="action-btn-row">
                 <button class="btn-primary" id="btn-again">
-                  ${ICONS.play}<span>${isMultiplayer ? '返回房间大厅' : '再来一局 2V2'}</span>
+                  ${ICONS.play}<span>再来一局 3V3</span>
                 </button>
                 <button class="btn-secondary" id="btn-back-home">${ICONS.home}<span>返回主界面</span></button>
               </div>

@@ -1,4 +1,4 @@
-import { getMapById, parseMap, TILE_SIZE, type ParsedMap } from '../maps';
+import { getMapById, parseMap, TILE_SIZE, type MapDef, type ParsedMap } from '../maps';
 import { SKIN_MAP, SKINS } from '../skins';
 import type {
   BombState,
@@ -17,10 +17,12 @@ import type {
   WorldEvent,
   WorldSnapshot,
 } from '../types';
-import { WEAPON_MAP, type WeaponDef } from '../weapons';
+import { WEAPON_MAP, type ActiveWeaponType, type WeaponDef } from '../weapons';
 import { BotAIController } from './BotAI';
+import { distance, roundPhysics } from './physicsMath';
 
-const MATCH_DURATION = 60;
+export const MATCH_DURATION = 60;
+export const SANDBOX_PAINT_INTERVAL = 6;
 const INTRO_DURATION = 1.9;
 const SETTLING_DURATION = 3.2;
 
@@ -39,12 +41,17 @@ const DOUBLE_JUMP_VELOCITY = -575;
 const WALL_JUMP_VX = 330;
 const WALL_JUMP_VY = -595;
 const BOUNCE_PAD_VY = -1240; // 约 15 格冲天弹跳，比之前翻倍以上直达地图顶层
+const CANNON_GRAVITY = GRAVITY * 0.65;
+const CANNON_MAX_SPEED = 635;
+const CANNON_MIN_SPEED = 320;
+const CANNON_ELEVATION = Math.PI / 6;
 const BOMB_RADIUS = 152;
 const BOMB_FUSE_AFTER_LAND = 2.0; // 着地后 2 秒爆炸
 const BOMB_GRAVITY = 1280;
 const BOMB_THROW_VX = 176; // 平地抛出含2次轻微弹跳精准前进 4 格 (~128px)
 const BOMB_THROW_VY = -265;
 const RESPAWN_DURATION = 5.0;
+const SANDBOX_BOT_RESPAWN_DURATION = 1.25;
 const SMALL_FLAG_MAX_PROGRESS = 10;
 const LARGE_FLAG_MAX_PROGRESS = 20;
 
@@ -57,6 +64,10 @@ export interface SlotSetup {
   team: TeamId;
   isBot: boolean;
   skin: SkinId;
+}
+
+interface PlayerMotion {
+  padLaunching: boolean;
 }
 
 export class GameWorld {
@@ -87,16 +98,32 @@ export class GameWorld {
   private prevJump = new Map<string, boolean>();
   private prevBomb = new Map<string, boolean>();
   private padLaunching = new Set<string>(); // 标记正由弹跳垫冲天发射，防止松开跳键截断弹射高度
-  private botAI = new BotAIController();
+  private botAI: BotAIController;
 
   private pendingEvents: WorldEvent[] = [];
   private pendingTileDiffs = new Map<number, TileOwner>();
+  private sandboxPaintTimer = SANDBOX_PAINT_INTERVAL;
+  private sandboxPaintOwner: TileOwner = 2;
 
-  constructor(mapId: string, slots?: SlotSetup[]) {
-    const def = getMapById(mapId);
-    this.map = parseMap(def);
+  constructor(
+    map: string | MapDef,
+    slots?: SlotSetup[],
+    private readonly random = Math.random,
+    private readonly sandbox?: { paintTiles: readonly number[] },
+  ) {
+    this.map = parseMap(typeof map === 'string' ? getMapById(map) : map);
     this.tileOwners = new Uint8Array(this.map.cols * this.map.rows);
+    this.botAI = new BotAIController(random);
     this.setupEntities(slots);
+    if (this.sandbox) {
+      this.startImmediately();
+      for (const idx of this.sandbox.paintTiles) this.setTileOwner(idx, this.sandboxPaintOwner);
+    }
+  }
+
+  public startImmediately() {
+    this.introTimer = 0;
+    this.phase = 'playing';
   }
 
   public static createSinglePlayerSlots(playerName: string, playerSkin: SkinId): SlotSetup[] {
@@ -115,7 +142,7 @@ export class GameWorld {
       },
       {
         slotIndex: 1,
-        id: 'bot_ally',
+        id: 'bot_ally_1',
         name: shuffledNames[0],
         team: 1,
         isBot: true,
@@ -123,28 +150,47 @@ export class GameWorld {
       },
       {
         slotIndex: 2,
-        id: 'bot_enemy_1',
+        id: 'bot_ally_2',
         name: shuffledNames[1],
-        team: 2,
+        team: 1,
         isBot: true,
-        skin: shuffledSkins[1] ?? 'uncle',
+        skin: shuffledSkins[1] ?? 'wizard',
       },
       {
         slotIndex: 3,
-        id: 'bot_enemy_2',
+        id: 'bot_enemy_1',
         name: shuffledNames[2],
         team: 2,
         isBot: true,
-        skin: shuffledSkins[2] ?? 'octo',
+        skin: shuffledSkins[2] ?? 'uncle',
+      },
+      {
+        slotIndex: 4,
+        id: 'bot_enemy_2',
+        name: shuffledNames[3],
+        team: 2,
+        isBot: true,
+        skin: shuffledSkins[3] ?? 'octo',
+      },
+      {
+        slotIndex: 5,
+        id: 'bot_enemy_3',
+        name: shuffledNames[4],
+        team: 2,
+        isBot: true,
+        skin: shuffledSkins[4] ?? 'snail',
       },
     ];
   }
 
   private setupEntities(slots?: SlotSetup[]) {
     const setups = slots ?? GameWorld.createSinglePlayerSlots('我 (P1)', 'duck');
+    const teamCounts: Record<TeamId, number> = { 1: 0, 2: 0 };
 
     this.players = setups.map((s, idx) => {
-      const spawn = this.getSpawnPoint(s.team, s.slotIndex % 2);
+      const subIdx = teamCounts[s.team]++;
+      const spawn = this.getSpawnPoint(s.team, subIdx);
+      const target = this.sandbox && s.isBot;
       const p: PlayerState = {
         id: s.id,
         slotIndex: s.slotIndex ?? idx,
@@ -169,8 +215,8 @@ export class GameWorld {
         maxHp: 100,
         alive: true,
         respawnTimer: 0,
-        respawnMax: RESPAWN_DURATION,
-        invulnTimer: 1.0,
+        respawnMax: target ? SANDBOX_BOT_RESPAWN_DURATION : RESPAWN_DURATION,
+        invulnTimer: target ? 0 : 1.0,
         lastKilledBy: '',
         lastKilledByTeam: 0,
         lastKilledVia: '',
@@ -192,7 +238,7 @@ export class GameWorld {
         deaths: 0,
         flagsCaptured: 0,
       };
-      this.equipSkinWeapon(p);
+      if (!target) this.equipWeapon(p, (SKIN_MAP[p.skin] ?? SKINS[0]).weapon);
       return p;
     });
 
@@ -235,9 +281,13 @@ export class GameWorld {
     this.botAI.reset();
   }
 
-  private equipSkinWeapon(p: PlayerState) {
-    const skinDef = SKIN_MAP[p.skin] ?? SKINS[0];
-    const def = WEAPON_MAP[skinDef.weapon];
+  public equipSandboxWeapon(playerId: string, weapon: ActiveWeaponType) {
+    const player = this.players.find((p) => p.id === playerId && !p.isBot);
+    if (this.sandbox && player && player.weapon !== weapon) this.equipWeapon(player, weapon);
+  }
+
+  private equipWeapon(p: PlayerState, weapon: ActiveWeaponType) {
+    const def = WEAPON_MAP[weapon];
     p.weapon = def.id;
     p.weaponMaxAmmo = def.clipSize;
     p.weaponAmmo = def.clipSize;
@@ -261,21 +311,22 @@ export class GameWorld {
     const ownedFlags = this.flags.filter((f) => f.owner === p.team);
     if (ownedFlags.length > 0) {
       let bestFlag = ownedFlags[0];
-      let bestDist = Math.hypot(bestFlag.x - p.x, bestFlag.y - p.y);
+      let bestDist = distance(bestFlag.x - p.x, bestFlag.y - p.y);
       for (let i = 1; i < ownedFlags.length; i++) {
         const f = ownedFlags[i];
-        const dist = Math.hypot(f.x - p.x, f.y - p.y);
+        const dist = distance(f.x - p.x, f.y - p.y);
         if (dist < bestDist) {
           bestDist = dist;
           bestFlag = f;
         }
       }
+      const flagOffsets = [-18, 0, 18];
       return {
-        x: bestFlag.x + (p.slotIndex % 2 === 0 ? -12 : 12),
+        x: bestFlag.x + flagOffsets[p.slotIndex % 3],
         y: (bestFlag.row + 1) * TILE_SIZE - p.height * 0.5 - 0.5,
       };
     }
-    return this.getSpawnPoint(p.team, p.slotIndex % 2);
+    return this.getSpawnPoint(p.team, p.slotIndex % 3);
   }
 
   public setPlayerInput(playerId: string, input: PlayerInput) {
@@ -321,10 +372,20 @@ export class GameWorld {
       return;
     }
 
-    this.timeLeft = Math.max(0, this.timeLeft - dt);
-    if (this.timeLeft <= 0) {
-      this.finishMatch();
-      return;
+    if (this.sandbox) {
+      this.sandboxPaintTimer -= dt;
+      if (this.sandboxPaintTimer <= 0) {
+        this.sandboxPaintTimer += SANDBOX_PAINT_INTERVAL;
+        this.sandboxPaintOwner = this.sandboxPaintOwner === 2 ? 1 : this.sandboxPaintOwner === 1 ? 0 : 2;
+        for (const idx of this.sandbox.paintTiles) this.setTileOwner(idx, this.sandboxPaintOwner);
+      }
+    } else {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      if (this.timeLeft <= 1e-9) {
+        this.timeLeft = 0;
+        this.finishMatch();
+        return;
+      }
     }
 
     for (const pad of this.jumpPads) {
@@ -345,7 +406,7 @@ export class GameWorld {
     }
 
     for (const p of this.players) {
-      const input = p.isBot
+      const input = p.isBot && !this.sandbox
         ? this.botAI.computeInput(
             p,
             this.map,
@@ -365,9 +426,14 @@ export class GameWorld {
     this.updateBombs(dt);
   }
 
-  private updatePlayer(p: PlayerState, input: PlayerInput, dt: number) {
+  private relaxPlayerPose(p: PlayerState, dt: number) {
     p.squashX += (1 - p.squashX) * Math.min(1, dt * 14);
     p.squashY += (1 - p.squashY) * Math.min(1, dt * 14);
+  }
+
+  private updatePlayer(p: PlayerState, input: PlayerInput, dt: number) {
+    const target = this.sandbox && p.isBot;
+    this.relaxPlayerPose(p, dt);
     p.hurtTimer = Math.max(0, p.hurtTimer - dt);
     p.shootKick = Math.max(0, p.shootKick - dt);
     p.invulnTimer = Math.max(0, p.invulnTimer - dt);
@@ -384,11 +450,13 @@ export class GameWorld {
         p.hp = p.maxHp;
         p.alive = true;
         p.jumpsLeft = 2;
-        p.invulnTimer = 1.6;
+        p.invulnTimer = target ? 0.2 : 1.6;
         p.lastKilledBy = '';
         p.lastKilledByTeam = 0;
         p.lastKilledVia = '';
-        this.equipSkinWeapon(p);
+        if (!target) {
+          this.equipWeapon(p, this.sandbox && p.weapon !== 'none' ? p.weapon : (SKIN_MAP[p.skin] ?? SKINS[0]).weapon);
+        }
         p.squashX = 1.05;
         p.squashY = 0.96;
         this.padLaunching.delete(p.id);
@@ -404,6 +472,52 @@ export class GameWorld {
     const bombPressed = input.bomb && !wasBomb;
     this.prevBomb.set(p.id, input.bomb);
 
+    const motion = { padLaunching: this.padLaunching.has(p.id) };
+    this.movePlayer(p, input, jumpPressed, dt, motion, true);
+    if (target) return;
+    this.paintContactTiles(p);
+    this.bounceOnPad(p, motion, true);
+    if (motion.padLaunching) this.padLaunching.add(p.id);
+    else this.padLaunching.delete(p.id);
+    this.checkPickups(p);
+
+    if (p.weapon !== 'none') {
+      if (p.weaponReloadTimer > 0) {
+        p.weaponReloadTimer = Math.max(0, p.weaponReloadTimer - dt);
+        if (p.weaponReloadTimer <= 0) {
+          p.weaponAmmo = p.weaponMaxAmmo;
+          p.weaponCooldown = 0.05;
+        }
+      } else {
+        p.weaponCooldown = Math.max(0, p.weaponCooldown - dt);
+        if (p.weaponCooldown <= 0 && p.weaponAmmo > 0) {
+          this.fireWeapon(p);
+        }
+      }
+    }
+
+    if (bombPressed && p.hasBomb) {
+      this.throwBomb(p);
+    }
+  }
+
+  public predictPlayerMovement(playerId: string, inputs: Iterable<PlayerInput>, step: number): PlayerState | undefined {
+    const player = this.players.find((p) => p.id === playerId);
+    if (!player?.alive || this.phase !== 'playing') return;
+
+    const predicted = { ...player };
+    const motion = { padLaunching: this.padLaunching.has(playerId) };
+    let wasJump = this.prevJump.get(playerId) ?? false;
+    for (const input of inputs) {
+      this.relaxPlayerPose(predicted, step);
+      this.movePlayer(predicted, input, input.jump && !wasJump, step, motion, false);
+      this.bounceOnPad(predicted, motion, false);
+      wasJump = input.jump;
+    }
+    return predicted;
+  }
+
+  private movePlayer(p: PlayerState, input: PlayerInput, jumpPressed: boolean, dt: number, motion: PlayerMotion, applyEffects: boolean) {
     if (jumpPressed) {
       p.jumpBufferTimer = 0.16;
     } else {
@@ -449,8 +563,8 @@ export class GameWorld {
         p.jumpBufferTimer = 0;
         p.squashX = 0.95;
         p.squashY = 1.06;
-        this.padLaunching.delete(p.id);
-        this.pendingEvents.push({ type: 'jump', x: p.x, y: p.y + p.height * 0.5, team: p.team });
+        motion.padLaunching = false;
+        if (applyEffects) this.pendingEvents.push({ type: 'jump', x: p.x, y: p.y + p.height * 0.5, team: p.team });
       } else if (p.onWall !== 0) {
         p.vx = -p.onWall * WALL_JUMP_VX;
         p.vy = WALL_JUMP_VY;
@@ -460,8 +574,8 @@ export class GameWorld {
         p.jumpBufferTimer = 0;
         p.squashX = 0.95;
         p.squashY = 1.06;
-        this.padLaunching.delete(p.id);
-        this.pendingEvents.push({
+        motion.padLaunching = false;
+        if (applyEffects) this.pendingEvents.push({
           type: 'jump',
           x: p.x + p.onWall * (p.width * 0.5),
           y: p.y,
@@ -474,8 +588,8 @@ export class GameWorld {
         p.jumpBufferTimer = 0;
         p.squashX = 0.95;
         p.squashY = 1.06;
-        this.padLaunching.delete(p.id);
-        this.pendingEvents.push({
+        motion.padLaunching = false;
+        if (applyEffects) this.pendingEvents.push({
           type: 'jump',
           x: p.x,
           y: p.y + p.height * 0.45,
@@ -487,9 +601,9 @@ export class GameWorld {
 
     // 仅普通跳跃松开跳键时可变跳高；弹跳垫冲天发射绝不截断速度！
     if (p.vy >= 0) {
-      this.padLaunching.delete(p.id);
+      motion.padLaunching = false;
     }
-    if (!input.jump && !this.padLaunching.has(p.id) && p.vy < -220) {
+    if (!input.jump && !motion.padLaunching && p.vy < -220) {
       p.vy *= 0.86;
     }
 
@@ -512,10 +626,10 @@ export class GameWorld {
 
     p.y += p.vy * dt;
     p.onGround = false;
-    this.resolveVerticalCollisions(p);
+    this.resolveVerticalCollisions(p, applyEffects);
 
     if (!prevGround && p.onGround) {
-      this.padLaunching.delete(p.id);
+      motion.padLaunching = false;
       p.squashX = 1.06;
       p.squashY = 0.94;
     }
@@ -526,28 +640,6 @@ export class GameWorld {
       p.runCycle += dt * 3;
     }
 
-    this.paintContactTiles(p);
-    this.checkJumpPads(p);
-    this.checkPickups(p);
-
-    if (p.weapon !== 'none') {
-      if (p.weaponReloadTimer > 0) {
-        p.weaponReloadTimer = Math.max(0, p.weaponReloadTimer - dt);
-        if (p.weaponReloadTimer <= 0) {
-          p.weaponAmmo = p.weaponMaxAmmo;
-          p.weaponCooldown = 0.05;
-        }
-      } else {
-        p.weaponCooldown = Math.max(0, p.weaponCooldown - dt);
-        if (p.weaponCooldown <= 0 && p.weaponAmmo > 0) {
-          this.fireWeapon(p);
-        }
-      }
-    }
-
-    if (bombPressed && p.hasBomb) {
-      this.throwBomb(p);
-    }
   }
 
   private resolveHorizontalCollisions(p: PlayerState) {
@@ -592,7 +684,7 @@ export class GameWorld {
     }
   }
 
-  private resolveVerticalCollisions(p: PlayerState) {
+  private resolveVerticalCollisions(p: PlayerState, applyEffects: boolean) {
     const halfW = p.width * 0.5;
     const halfH = p.height * 0.5;
     const leftCol = Math.floor((p.x - halfW + 3) / TILE_SIZE);
@@ -614,7 +706,7 @@ export class GameWorld {
         if (this.isSolid(c, topRow)) {
           p.y = (topRow + 1) * TILE_SIZE + halfH + 0.01;
           p.vy = 0;
-          this.paintTile(c, topRow, p.team, p);
+          if (applyEffects) this.paintTile(c, topRow, p.team, p);
           break;
         }
       }
@@ -644,7 +736,7 @@ export class GameWorld {
     }
   }
 
-  private checkJumpPads(p: PlayerState) {
+  private bounceOnPad(p: PlayerState, motion: PlayerMotion, applyEffects: boolean) {
     if (p.vy < -60) return;
     const footY = p.y + p.height * 0.5;
     for (const pad of this.jumpPads) {
@@ -658,13 +750,15 @@ export class GameWorld {
         p.jumpsLeft = 1;
         p.squashX = 0.94;
         p.squashY = 1.07;
-        this.padLaunching.add(p.id);
-        pad.owner = p.team;
-        pad.bounceTimer = 0.35;
-        for (let i = 0; i < pad.widthCols; i++) {
-          this.paintTile(pad.col + i, pad.row + 1, p.team, p);
+        motion.padLaunching = true;
+        if (applyEffects) {
+          pad.owner = p.team;
+          pad.bounceTimer = 0.35;
+          for (let i = 0; i < pad.widthCols; i++) {
+            this.paintTile(pad.col + i, pad.row + 1, p.team, p);
+          }
+          this.pendingEvents.push({ type: 'bounce', x: p.x, y: pyTop, team: p.team });
         }
-        this.pendingEvents.push({ type: 'bounce', x: p.x, y: pyTop, team: p.team });
         break;
       }
     }
@@ -722,7 +816,7 @@ export class GameWorld {
   private checkPickups(p: PlayerState) {
     for (const pk of this.pickups) {
       if (!pk.active) continue;
-      if (Math.hypot(p.x - pk.x, p.y - pk.y) < 30) {
+      if (distance(p.x - pk.x, p.y - pk.y) < 30) {
         if (pk.kind === 'drop') {
           if (p.hasBomb) continue;
           p.hasBomb = true;
@@ -739,7 +833,7 @@ export class GameWorld {
     if (p.weapon === 'none') return;
     const def = WEAPON_MAP[p.weapon];
 
-    let baseAngle = p.facing === 1 ? 0 : Math.PI;
+    let aimTarget: { x: number; y: number } | undefined;
     let bestEnemy: PlayerState | null = null;
     let bestDist = def.aimRange;
     for (const other of this.players) {
@@ -747,16 +841,15 @@ export class GameWorld {
       const dx = other.x - p.x;
       const dy = other.y - p.y;
       if (dx * p.facing < -15) continue;
-      const dist = Math.hypot(dx, dy);
+      const dist = distance(dx, dy);
       if (dist < bestDist && Math.abs(dy) < 130) {
         bestDist = dist;
         bestEnemy = other;
       }
     }
     if (bestEnemy) {
-      baseAngle = Math.atan2(bestEnemy.y - p.y, bestEnemy.x - p.x);
+      aimTarget = bestEnemy;
     } else {
-      let bestFlag: FlagState | null = null;
       let bestFlagDist = def.aimRange + 20;
       for (const flag of this.flags) {
         if (!this.isFlagShootableBy(flag, p.team)) continue;
@@ -764,68 +857,58 @@ export class GameWorld {
         const dx = flag.x - p.x;
         const dy = targetY - p.y;
         if (dx * p.facing < -24) continue;
-        const dist = Math.hypot(dx, dy);
+        const dist = distance(dx, dy);
         if (dist < bestFlagDist && Math.abs(dy) < 160) {
           bestFlagDist = dist;
-          bestFlag = flag;
+          aimTarget = { x: flag.x, y: targetY };
         }
-      }
-      if (bestFlag) {
-        const targetY = (bestFlag.row + 1) * TILE_SIZE - (bestFlag.size === 'large' ? 28 : 20);
-        baseAngle = Math.atan2(targetY - p.y, bestFlag.x - p.x);
       }
     }
 
+    const baseAngle = aimTarget
+      ? roundPhysics(Math.atan2(aimTarget.y - p.y, aimTarget.x - p.x))
+      : p.facing === 1 ? 0 : Math.PI;
     const muzzleX = p.x + p.facing * 16;
     const muzzleY = p.y - 2;
 
     if (p.weapon === 'blaster') {
       const speed = 560;
-      const spread = (Math.random() - 0.5) * 0.07;
+      const spread = (this.random() - 0.5) * 0.07;
       this.spawnProjectile(
         p,
         muzzleX,
         muzzleY,
-        Math.cos(baseAngle + spread) * speed,
-        Math.sin(baseAngle + spread) * speed,
+        roundPhysics(Math.cos(baseAngle + spread)) * speed,
+        roundPhysics(Math.sin(baseAngle + spread)) * speed,
         'blaster',
         5.5,
         { life: 1.05, dripTimer: 0.05 }
       );
     } else if (p.weapon === 'spray') {
-      const speed = 470;
+      const speed = 500;
+      const fanAngle = baseAngle - p.facing * (Math.PI / 20);
       for (const offset of [-0.27, -0.09, 0.09, 0.27]) {
         this.spawnProjectile(
           p,
           muzzleX,
           muzzleY,
-          Math.cos(baseAngle + offset) * speed,
-          Math.sin(baseAngle + offset) * speed,
+          roundPhysics(Math.cos(fanAngle + offset)) * speed,
+          roundPhysics(Math.sin(fanAngle + offset)) * speed,
           'spray',
           5,
-          { life: 0.48 }
+          { life: 0.55 }
         );
       }
     } else if (p.weapon === 'cannon') {
-      const speed = 420;
-      this.spawnProjectile(
-        p,
-        muzzleX,
-        muzzleY - 4,
-        Math.cos(baseAngle) * speed,
-        Math.sin(baseAngle) * speed - 125,
-        'cannon',
-        9,
-        { life: 1.5 }
-      );
+      this.fireCannon(p, muzzleX, muzzleY - 4, aimTarget);
     } else if (p.weapon === 'ricochet') {
       const speed = 480;
       this.spawnProjectile(
         p,
         muzzleX,
         muzzleY,
-        Math.cos(baseAngle) * speed,
-        Math.sin(baseAngle) * speed,
+        roundPhysics(Math.cos(baseAngle)) * speed,
+        roundPhysics(Math.sin(baseAngle)) * speed,
         'ricochet',
         6.5,
         { life: 1.75, bouncesLeft: 3 }
@@ -855,11 +938,41 @@ export class GameWorld {
     }
   }
 
+  private fireCannon(p: PlayerState, x: number, y: number, target?: { x: number; y: number }) {
+    let elevation = CANNON_ELEVATION;
+    let speed = CANNON_MAX_SPEED;
+    const dx = target ? (target.x - x) * p.facing : 0;
+    if (target && dx > 0) {
+      const rise = y - target.y;
+      // 先估算以默认仰角命中所需的速度，近处适当减速以保留抛物线。
+      const fall = dx * Math.tan(CANNON_ELEVATION) - rise;
+      let aimSpeed = CANNON_MAX_SPEED;
+      if (fall > 0) {
+        const flightTime = Math.sqrt(2 * fall / CANNON_GRAVITY);
+        const preferredSpeed = dx / (Math.cos(CANNON_ELEVATION) * flightTime);
+        aimSpeed = Math.min(CANNON_MAX_SPEED, Math.max(CANNON_MIN_SPEED, preferredSpeed));
+      }
+      const speedSquared = aimSpeed ** 2;
+      const gravityDistance = CANNON_GRAVITY * dx;
+      const discriminant = speedSquared ** 2 - gravityDistance ** 2 - 2 * CANNON_GRAVITY * rise * speedSquared;
+      if (discriminant >= 0) {
+        speed = aimSpeed;
+        elevation = Math.atan2(speedSquared - Math.sqrt(discriminant), gravityDistance);
+      }
+    }
+    this.spawnProjectile(
+      p, x, y,
+      roundPhysics(Math.cos(elevation)) * speed * p.facing,
+      -roundPhysics(Math.sin(elevation)) * speed,
+      'cannon', 9, { life: 1.5 }
+    );
+  }
+
   private fireLaser(p: PlayerState, muzzleX: number, muzzleY: number, angle: number, def: WeaponDef) {
     const step = 8;
     const maxSteps = Math.floor(def.aimRange / step);
-    const cos = Math.cos(angle);
-    const sin = Math.sin(angle);
+    const cos = roundPhysics(Math.cos(angle));
+    const sin = roundPhysics(Math.sin(angle));
     const hitPlayers = new Set<string>();
     const hitFlags = new Set<number>();
 
@@ -888,7 +1001,7 @@ export class GameWorld {
 
       for (const target of this.players) {
         if (!target.alive || target.team === p.team || target.invulnTimer > 0 || hitPlayers.has(target.id)) continue;
-        if (Math.hypot(target.x - rx, target.y - ry) < target.width * 0.65 + 6) {
+        if (distance(target.x - rx, target.y - ry) < target.width * 0.65 + 6) {
           hitPlayers.add(target.id);
           this.damagePlayer(target, def.damage, p, 'gun', cos >= 0 ? 1 : -1);
         }
@@ -963,7 +1076,7 @@ export class GameWorld {
       }
 
       if (proj.weapon === 'cannon') {
-        proj.vy += GRAVITY * 0.65 * dt;
+        proj.vy += CANNON_GRAVITY * dt;
       } else if (proj.weapon === 'spray') {
         proj.vy += GRAVITY * 0.22 * dt;
       } else if (proj.weapon === 'ricochet') {
@@ -1002,7 +1115,7 @@ export class GameWorld {
         if (this.isSolid(colX, rowX)) {
           proj.vx = -proj.vx * 0.95;
           this.paintTile(colX, rowX, proj.team, owner);
-          this.paintTile(colX, rowX + (Math.random() < 0.5 ? 1 : -1), proj.team, owner);
+          this.paintTile(colX, rowX + (this.random() < 0.5 ? 1 : -1), proj.team, owner);
           proj.bouncesLeft = (proj.bouncesLeft ?? 0) - 1;
         } else {
           proj.x = nextX;
@@ -1015,7 +1128,7 @@ export class GameWorld {
           if (this.isSolid(colY, rowY)) {
             proj.vy = -proj.vy * 0.95;
             this.paintTile(colY, rowY, proj.team, owner);
-            this.paintTile(colY + (Math.random() < 0.5 ? 1 : -1), rowY, proj.team, owner);
+            this.paintTile(colY + (this.random() < 0.5 ? 1 : -1), rowY, proj.team, owner);
             proj.bouncesLeft = (proj.bouncesLeft ?? 0) - 1;
           } else {
             proj.y = nextY;
@@ -1079,7 +1192,7 @@ export class GameWorld {
       let hitSomething = false;
       for (const target of this.players) {
         if (!target.alive || target.team === proj.team || target.invulnTimer > 0) continue;
-        if (Math.hypot(target.x - proj.x, target.y - proj.y) < target.width * 0.62 + proj.radius) {
+        if (distance(target.x - proj.x, target.y - proj.y) < target.width * 0.62 + proj.radius) {
           const dmg = weaponDef?.damage ?? 22;
           this.damagePlayer(target, dmg, owner, 'gun', proj.vx >= 0 ? 1 : -1);
           if (proj.weapon === 'cannon') {
@@ -1139,9 +1252,9 @@ export class GameWorld {
           const prevCol = Math.floor((proj.x - proj.vx * dt) / TILE_SIZE);
           const prevRow = Math.floor((proj.y - proj.vy * dt) / TILE_SIZE);
           if (prevCol !== col) {
-            this.paintTile(col, row + (Math.random() < 0.5 ? 1 : -1), proj.team, owner);
+            this.paintTile(col, row + (this.random() < 0.5 ? 1 : -1), proj.team, owner);
           } else if (prevRow !== row) {
-            this.paintTile(col + (Math.random() < 0.5 ? 1 : -1), row, proj.team, owner);
+            this.paintTile(col + (this.random() < 0.5 ? 1 : -1), row, proj.team, owner);
           }
         }
         this.projectiles.splice(i, 1);
@@ -1223,7 +1336,7 @@ export class GameWorld {
             this.pendingEvents.push({ type: 'bomb_bounce', x: b.x, y: b.y + b.radius });
           } else {
             b.vy = 0;
-            b.vx *= Math.pow(0.08, dt);
+            b.vx *= roundPhysics(Math.pow(0.08, dt));
             if (Math.abs(b.vx) < 8) b.vx = 0;
           }
         } else {
@@ -1257,7 +1370,7 @@ export class GameWorld {
     this.paintRadius(b.x, b.y, b.blastRadius, b.team, owner, true);
 
     for (const flag of this.flags) {
-      if (this.isFlagShootableBy(flag, b.team) && Math.hypot(flag.x - b.x, flag.y - b.y) <= b.blastRadius) {
+      if (this.isFlagShootableBy(flag, b.team) && distance(flag.x - b.x, flag.y - b.y) <= b.blastRadius) {
         this.applyFlagHit(flag, b.team, 10, owner);
       }
     }
@@ -1265,7 +1378,7 @@ export class GameWorld {
     const victimIds: string[] = [];
     for (const enemy of this.players) {
       if (!enemy.alive || enemy.team === b.team || enemy.invulnTimer > 0) continue;
-      if (Math.hypot(enemy.x - b.x, enemy.y - b.y) <= b.blastRadius) {
+      if (distance(enemy.x - b.x, enemy.y - b.y) <= b.blastRadius) {
         this.damagePlayer(enemy, 150, owner, 'bomb', enemy.x >= b.x ? 1 : -1);
         victimIds.push(enemy.id);
       }
@@ -1291,15 +1404,16 @@ export class GameWorld {
   ) {
     victim.hp = Math.max(0, victim.hp - amount);
     victim.hurtTimer = 0.22;
-    victim.vx += knockDir * 165;
-    victim.vy = Math.min(victim.vy, -140);
+    if (!this.sandbox || !victim.isBot) {
+      victim.vx += knockDir * 165;
+      victim.vy = Math.min(victim.vy, -140);
+    }
     victim.squashX = 1.06;
     victim.squashY = 0.95;
 
     if (victim.hp <= 0) {
       victim.alive = false;
-      victim.respawnTimer = RESPAWN_DURATION;
-      victim.respawnMax = RESPAWN_DURATION;
+      victim.respawnTimer = victim.respawnMax;
       victim.lastKilledBy = attacker?.name ?? '对手';
       victim.lastKilledByTeam = attacker?.team ?? (victim.team === 1 ? 2 : 1);
       victim.lastKilledVia = via;
@@ -1352,7 +1466,7 @@ export class GameWorld {
       for (let c = Math.max(0, centerCol - rTiles); c <= Math.min(this.map.cols - 1, centerCol + rTiles); c++) {
         const tx = (c + 0.5) * TILE_SIZE;
         const ty = (r + 0.5) * TILE_SIZE;
-        if (Math.hypot(tx - cx, ty - cy) <= radiusPx) {
+        if (distance(tx - cx, ty - cy) <= radiusPx) {
           this.paintTile(c, r, team, actor, big);
         }
       }
@@ -1364,26 +1478,27 @@ export class GameWorld {
     const idx = row * this.map.cols + col;
     if (!this.map.solid[idx]) return false;
     if (this.map.flagControlled[idx] && !fromFlag) return false;
+    if (!this.setTileOwner(idx, team)) return false;
 
+    this.pendingEvents.push({ type: 'paint', col, row, team, big });
+    if (actor) {
+      actor.paintedTiles++;
+      if (!big) this.addBombCharge(actor, 1.8);
+    }
+    return true;
+  }
+
+  private setTileOwner(idx: number, owner: TileOwner): boolean {
     const prev = this.tileOwners[idx] as TileOwner;
-    if (prev === team) return false;
+    if (prev === owner) return false;
 
     if (prev === 1) this.blueTiles--;
     else if (prev === 2) this.orangeTiles--;
 
-    this.tileOwners[idx] = team;
-    if (team === 1) this.blueTiles++;
-    else if (team === 2) this.orangeTiles++;
-
-    this.pendingTileDiffs.set(idx, team);
-    this.pendingEvents.push({ type: 'paint', col, row, team, big });
-
-    if (actor) {
-      actor.paintedTiles++;
-      if (!big) {
-        this.addBombCharge(actor, 1.8);
-      }
-    }
+    this.tileOwners[idx] = owner;
+    if (owner === 1) this.blueTiles++;
+    else if (owner === 2) this.orangeTiles++;
+    this.pendingTileDiffs.set(idx, owner);
     return true;
   }
 
