@@ -22,6 +22,8 @@ class ColorClashApp {
   private input: TouchController;
   private ui: UIManager;
   private uiRoot = document.getElementById('ui-root') as HTMLElement;
+  private portrait = window.matchMedia('(orientation: portrait)');
+  private isRotated = () => this.portrait.matches;
 
   private mode: AppMode = 'menu';
   private localWorld: GameWorld | null = null;
@@ -66,8 +68,9 @@ class ColorClashApp {
       onStartSandbox: SANDBOX_ENABLED ? () => this.startSandbox() : undefined,
       onExitMatch: () => this.returnToMenu(),
       onPlayAgain: () => this.startSoloMatch(),
-    });
+    }, this.isRotated);
 
+    this.portrait.addEventListener('change', () => this.input.reset());
     window.addEventListener('resize', () => this.renderer.resize());
     window.visualViewport?.addEventListener('resize', () => this.renderer.resize());
     if (typeof ResizeObserver !== 'undefined' && canvas.parentElement) {
@@ -139,7 +142,7 @@ class ColorClashApp {
     this.input.reset();
     const els = this.ui.mountBattleHUD(this.sound.isMuted(), sandbox);
     this.input.bindControls(els.joyZone, els.joyBase, els.joyKnob, els.jumpBtn, els.bombBtn,
-      els.onWeaponShortcut);
+      this.isRotated, els.onWeaponShortcut);
   }
 
   private handleSoundEvent(ev: WorldEvent) {
