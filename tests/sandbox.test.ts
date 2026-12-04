@@ -8,6 +8,87 @@ import { WEAPONS, WEAPON_MAP, type ActiveWeaponType } from '../shared/weapons';
 const stepSeconds = 1 / 60;
 const playerId = 'tester';
 
+test('characters and bots spawn at 150 HP and bots respawn at full health', () => {
+  const regular = new GameWorld('skatepark');
+  const practice = createSandboxWorld(playerId, 'Tester', 'duck');
+  for (const { hp, maxHp } of [...regular.players, ...practice.players]) {
+    assert.equal(hp, 150);
+    assert.equal(maxHp, 150);
+  }
+
+  const target = practice.players[1];
+  practice.equipSandboxWeapon(playerId, 'laser');
+  for (let frame = 0; frame < 7 * 60; frame++) {
+    practice.step(stepSeconds);
+    if (target.deaths > 0 && target.alive) {
+      assert.equal(target.hp, 150);
+      return;
+    }
+  }
+  assert.fail('The target should be defeated and respawn at full health');
+});
+
+test('standing on a captured friendly flag platform boosts movement and reloading', () => {
+  const map: MapDef = {
+    id: 'flag-test-lane', name: 'Flag test lane', subtitle: '', theme: 'skatepark',
+    layout: [
+      '########################',
+      '#......................#',
+      '#......................#',
+      '#.....1....F...........#',
+      '#...##############.....#',
+      '#......................#',
+      '########################',
+    ],
+  };
+  const world = new GameWorld(map, GameWorld.createSinglePlayerSlots('Tester', 'wizard').slice(0, 1));
+  world.startImmediately();
+  const player = world.players[0];
+  const flag = world.flags[0];
+  const startX = player.x;
+  const platformY = (flag.row + 1) * TILE_SIZE - player.height / 2 - 0.01;
+
+  const position = (y: number, onGround: boolean) => {
+    Object.assign(player, { x: startX, y, vx: 0, vy: 0, onGround });
+  };
+  const measure = (y: number, onGround: boolean) => {
+    position(y, onGround);
+    player.weaponAmmo = 0;
+    player.weaponReloadTimer = 1;
+    world.setPlayerInput(player.id, { moveX: 1, jump: false, bomb: false });
+    for (let frame = 0; frame < 6; frame++) world.step(stepSeconds);
+    return { speed: player.vx, reload: 1 - player.weaponReloadTimer };
+  };
+
+  const neutral = measure(platformY, true);
+  assert.equal(flag.owner, 0);
+  assert.ok(neutral.speed > 0);
+  assert.ok(Math.abs(neutral.reload - 6 * stepSeconds) < 1e-9);
+
+  position(platformY, true);
+  player.facing = 1;
+  player.weaponAmmo = player.weaponMaxAmmo;
+  player.weaponReloadTimer = 0;
+  player.weaponCooldown = 0;
+  world.setPlayerInput(player.id, { moveX: 0, jump: false, bomb: false });
+  for (let frame = 0; frame < 240 && flag.owner === 0; frame++) world.step(stepSeconds);
+  assert.equal(flag.owner, player.team);
+
+  const friendly = measure(platformY, true);
+  assert.ok(Math.abs(friendly.speed / neutral.speed - 1.1) < 1e-9);
+  assert.ok(Math.abs(friendly.reload / neutral.reload - 1.5) < 1e-9);
+
+  assert.deepEqual(measure(platformY - TILE_SIZE, false), neutral);
+  assert.equal(player.onGround, false);
+
+  const floorRow = map.layout.length - 1;
+  assert.deepEqual(measure(floorRow * TILE_SIZE - player.height / 2 - 0.01, true), neutral);
+  assert.equal(world.tileOwners[floorRow * world.map.cols + Math.floor(startX / TILE_SIZE)], player.team);
+
+  player.team = 2;
+  assert.deepEqual(measure(platformY, true), neutral);
+});
+
 test('all six weapons can repeatedly defeat the practice bots in the same untimed session', () => {
   const targetWorld = createSandboxWorld(playerId, 'Tester', 'duck');
   const player = targetWorld.players[0];

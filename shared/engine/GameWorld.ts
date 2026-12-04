@@ -25,6 +25,9 @@ export const MATCH_DURATION = 60;
 export const SANDBOX_PAINT_INTERVAL = 6;
 const INTRO_DURATION = 1.9;
 const SETTLING_DURATION = 3.2;
+const PLAYER_MAX_HP = 150;
+const OWNED_FLAG_MOVE_MULTIPLIER = 1.1;
+const OWNED_FLAG_RELOAD_MULTIPLIER = 1.5;
 
 // 符合自由落体规律的平台竞技物理参数：下落利落加速、弹跳垫高度翻倍
 const GRAVITY = 1580;
@@ -211,8 +214,8 @@ export class GameWorld {
         coyoteTimer: 0,
         jumpBufferTimer: 0,
         wallJumpLockTimer: 0,
-        hp: 100,
-        maxHp: 100,
+        hp: PLAYER_MAX_HP,
+        maxHp: PLAYER_MAX_HP,
         alive: true,
         respawnTimer: 0,
         respawnMax: target ? SANDBOX_BOT_RESPAWN_DURATION : RESPAWN_DURATION,
@@ -483,7 +486,8 @@ export class GameWorld {
 
     if (p.weapon !== 'none') {
       if (p.weaponReloadTimer > 0) {
-        p.weaponReloadTimer = Math.max(0, p.weaponReloadTimer - dt);
+        const reloadRate = this.isOnOwnedFlagPlatform(p) ? OWNED_FLAG_RELOAD_MULTIPLIER : 1;
+        p.weaponReloadTimer = Math.max(0, p.weaponReloadTimer - dt * reloadRate);
         if (p.weaponReloadTimer <= 0) {
           p.weaponAmmo = p.weaponMaxAmmo;
           p.weaponCooldown = 0.05;
@@ -516,7 +520,8 @@ export class GameWorld {
     p.wallJumpLockTimer = Math.max(0, p.wallJumpLockTimer - dt);
 
     // 极速跟手水平运动（转向瞬间给 1.7x 急转加速，告别漂移粘滞）
-    const targetVx = input.moveX * MOVE_MAX_SPEED;
+    const moveRate = this.isOnOwnedFlagPlatform(p) ? OWNED_FLAG_MOVE_MULTIPLIER : 1;
+    const targetVx = input.moveX * MOVE_MAX_SPEED * moveRate;
     if (p.wallJumpLockTimer <= 0) {
       const reversing = Math.abs(targetVx) > 10 && Math.sign(targetVx) !== Math.sign(p.vx) && Math.abs(p.vx) > 20;
       const baseAccel = p.onGround
@@ -695,6 +700,20 @@ export class GameWorld {
         }
       }
     }
+  }
+
+  private isOnOwnedFlagPlatform(p: PlayerState): boolean {
+    if (!p.onGround) return false;
+
+    const halfWidth = p.width * 0.5;
+    const row = Math.floor((p.y + p.height * 0.5 + 2) / TILE_SIZE);
+    const leftCol = Math.floor((p.x - halfWidth + 3) / TILE_SIZE);
+    const rightCol = Math.floor((p.x + halfWidth - 3) / TILE_SIZE);
+    for (let col = leftCol; col <= rightCol; col++) {
+      const index = row * this.map.cols + col;
+      if (this.map.flagControlled[index] && this.tileOwners[index] === p.team) return true;
+    }
+    return false;
   }
 
   private paintContactTiles(p: PlayerState) {

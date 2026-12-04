@@ -12,7 +12,7 @@ export interface UIActions {
   onChangeName: (name: string) => void;
   onToggleMute: () => void;
   onStartSolo: () => void;
-  onStartSandbox: () => void;
+  onStartSandbox?: () => void;
   onExitMatch: () => void;
   onPlayAgain: () => void;
 }
@@ -248,11 +248,11 @@ export class UIManager {
             </div>
 
             <div class="action-stack">
-              <div class="action-btn-row">
+              <div${this.actions.onStartSandbox ? ' class="action-btn-row"' : ''}>
                 <button class="btn-primary" id="btn-solo">
                   ${ICONS.play}<span>单人 3V3</span>
                 </button>
-                <button class="btn-secondary" id="btn-sandbox">武器沙盒</button>
+                ${this.actions.onStartSandbox ? '<button class="btn-secondary" id="btn-sandbox">武器沙盒</button>' : ''}
               </div>
             </div>
           </div>
@@ -398,7 +398,7 @@ export class UIManager {
     });
 
     this.root.querySelector('#btn-solo')?.addEventListener('click', () => this.actions.onStartSolo());
-    this.root.querySelector('#btn-sandbox')?.addEventListener('click', () => this.actions.onStartSandbox());
+    this.root.querySelector('#btn-sandbox')?.addEventListener('click', () => this.actions.onStartSandbox?.());
   }
 
   public mountBattleHUD(muted: boolean, sandbox?: SandboxControls) {

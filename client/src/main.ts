@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import './style.css';
 import { GameWorld } from '@shared/engine/GameWorld';
 import { getMapById, MAPS } from '@shared/maps';
@@ -11,6 +12,8 @@ import { applyMatchReward, loadProfile, saveProfile } from './storage';
 import { UIManager, type SandboxControls } from './ui/UIManager';
 
 type AppMode = 'menu' | 'solo_playing' | 'sandbox_playing' | 'result';
+
+const SANDBOX_ENABLED = import.meta.env.MODE !== 'release';
 
 class ColorClashApp {
   private profile = loadProfile();
@@ -60,7 +63,7 @@ class ColorClashApp {
         this.sound.unlock();
         this.startSoloMatch();
       },
-      onStartSandbox: () => this.startSandbox(),
+      onStartSandbox: SANDBOX_ENABLED ? () => this.startSandbox() : undefined,
       onExitMatch: () => this.returnToMenu(),
       onPlayAgain: () => this.startSoloMatch(),
     });
@@ -115,6 +118,7 @@ class ColorClashApp {
   }
 
   private startSandbox() {
+    if (!SANDBOX_ENABLED) return;
     this.sound.unlock();
     this.accumulator = 0;
     const world = createSandboxWorld(this.myPlayerId, this.profile.name, this.getPlayableSkin());
