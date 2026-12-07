@@ -36,6 +36,7 @@ export class TouchController {
     joyKnob: HTMLElement,
     jumpBtn: HTMLElement,
     bombBtn: HTMLElement,
+    isRotated: () => boolean = () => false,
     onWeaponShortcut?: (index: number) => void,
   ) {
     this.joyZone = joyZone;
@@ -70,7 +71,9 @@ export class TouchController {
     const fullSpeedDx = 14;
     const joyPoint = (clientX: number, clientY: number) => {
       const rect = joyZone.getBoundingClientRect();
-      return { x: clientX - rect.left, y: clientY - rect.top };
+      return isRotated()
+        ? { x: clientY - rect.top, y: rect.right - clientX }
+        : { x: clientX - rect.left, y: clientY - rect.top };
     };
 
     const startJoy = (clientX: number, clientY: number, id: number) => {
