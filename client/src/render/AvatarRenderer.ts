@@ -73,7 +73,7 @@ export function drawCartoonAvatar(ctx: CanvasRenderingContext2D, opts: AvatarDra
   const vx = opts.vx ?? 0;
   const vy = opts.vy ?? 0;
   const idleT = opts.idleTime ?? opts.runCycle * 0.4;
-  const speedRatio = Math.min(1, Math.abs(vx) / 260);
+  const speedRatio = Math.min(1, Math.abs(vx) / 163.8);
   const isRunning = opts.onGround && (speedRatio > 0.12 || (opts.vx === undefined && opts.runCycle > 0));
   const isAirborne = !opts.onGround && !opts.celebrating;
 
@@ -101,10 +101,10 @@ export function drawCartoonAvatar(ctx: CanvasRenderingContext2D, opts: AvatarDra
     frameIdx = 3; // 腾空收脚帧
     if (opts.onWall !== 0) {
       bodyTilt = -opts.onWall * 0.13;
-    } else if (vy < -120) {
-      bodyTilt = -opts.facing * Math.min(0.14, Math.abs(vy) / 6000);
-    } else if (vy > 180) {
-      bodyTilt = opts.facing * Math.min(0.13, vy / 6600);
+    } else if (vy < -100.8) {
+      bodyTilt = -opts.facing * Math.min(0.14, Math.abs(vy) / 5040);
+    } else if (vy > 151.2) {
+      bodyTilt = opts.facing * Math.min(0.13, vy / 5544);
     }
   } else {
     // 待机柔和循环呼吸
@@ -171,10 +171,10 @@ export function drawCartoonAvatar(ctx: CanvasRenderingContext2D, opts: AvatarDra
 
   // 手持颜料武器与枪口星形闪光（残影模式下不绘制武器）
   if (opts.weapon && opts.weapon !== 'none' && opts.alpha === undefined) {
-    const kick = (opts.shootKick ?? 0) * 20;
+    const kick = (opts.shootKick ?? 0) * 12.6;
     ctx.save();
     ctx.scale(opts.facing * scale, scale);
-    drawWeapon(ctx, 7 - kick, 4, opts.weapon, team.main, team.light, '#1E293B', (opts.shootKick ?? 0) > 0.06);
+    drawWeapon(ctx, 7 - kick, 4, opts.weapon, team.main, team.light, '#1E293B', (opts.shootKick ?? 0) > 0.0952380952380952);
     ctx.restore();
   }
 

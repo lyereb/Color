@@ -333,19 +333,6 @@ export class SoundEngine {
     }
   }
 
-  public playFlagHit(ratio: number) {
-    if (!this.ctx || this.muted) return;
-    const freq = 420 + Math.max(0, Math.min(1, ratio)) * 340;
-    this.tone(freq, 'triangle', 0.065, 0.085);
-  }
-
-  public playFlagCapture() {
-    if (!this.ctx || this.muted) return;
-    const now = this.ctx.currentTime;
-    const notes = [523.25, 659.25, 783.99, 1046.5];
-    notes.forEach((n, i) => this.tone(n, 'triangle', 0.16, 0.11, now + i * 0.055));
-  }
-
   public playBombThrow() {
     this.sweep(340, 620, 'sine', 0.11, 0.1);
   }

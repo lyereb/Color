@@ -1,7 +1,7 @@
+import { JUMP_PAD_BOUNCE_DURATION } from '@shared/engine/GameWorld';
 import { getMapById, parseMap, TILE_SIZE, type MapDef, type ParsedMap } from '@shared/maps';
 import type {
   BombState,
-  FlagState,
   JumpPadState,
   PickupState,
   PlayerState,
@@ -255,10 +255,6 @@ export class GameRenderer {
         });
         break;
       }
-      case 'flag_hit': {
-        this.spawnSplash(ev.x, ev.y, TEAM_COLORS[ev.team].light, 5, 115);
-        break;
-      }
       case 'laser_beam': {
         this.laserBeams.push({
           x1: ev.x1,
@@ -284,30 +280,6 @@ export class GameRenderer {
           maxLife: 0.25,
           lineWidth: 6,
         });
-        break;
-      }
-      case 'flag': {
-        const c = TEAM_COLORS[ev.team].main;
-        this.spawnSplash(ev.x, ev.y, c, 24, 240);
-        this.shockwaves.push({
-          x: ev.x,
-          y: ev.y,
-          maxRadius: 110,
-          color: c,
-          life: 0.45,
-          maxLife: 0.45,
-          lineWidth: 8,
-        });
-        this.badges.push({
-          x: ev.x,
-          y: ev.y - 24,
-          vy: -48,
-          text: `夺旗 +${ev.count}格!`,
-          color: TEAM_COLORS[ev.team].light,
-          life: 1.1,
-          maxLife: 1.1,
-        });
-        this.triggerShake(0.14, 5);
         break;
       }
       case 'bomb_throw': {
@@ -546,12 +518,7 @@ export class GameRenderer {
       this.drawJumpPad(ctx, pad);
     }
 
-    // 5. 绘制夺旗点
-    for (const flag of snap.flags) {
-      this.drawFlag(ctx, flag);
-    }
-
-    // 6. 绘制可拾取水滴 & 武器
+    // 5. 绘制可拾取水滴 & 武器
     for (const pk of snap.pickups) {
       if (pk.active) this.drawPickup(ctx, pk);
     }
@@ -650,7 +617,7 @@ export class GameRenderer {
         ctx.stroke();
         ctx.fillStyle = pal.light;
         ctx.beginPath();
-        ctx.arc(proj.x - proj.vx * 0.015, proj.y - proj.vy * 0.015, proj.radius * 0.55, 0, Math.PI * 2);
+        ctx.arc(proj.x - proj.vx * 0.0238095238095238, proj.y - proj.vy * 0.0238095238095238, proj.radius * 0.55, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -672,7 +639,7 @@ export class GameRenderer {
 
     ctx.restore();
 
-    // 9.5 左上角半透明战术小地图（展示夺旗占领情况与实时涂色百分比）
+    // 9.5 左上角半透明战术小地图（展示玩家位置与实时涂色百分比）
     if (snap.phase === 'intro' || snap.phase === 'playing') {
       this.drawMinimap(ctx, snap, focusPlayerId);
     }
@@ -735,7 +702,7 @@ export class GameRenderer {
     roundRect(ctx, mapX - 1, mapY - 1, mapW + 2, mapH + 2, 4);
     ctx.fill();
 
-    // 实时绘制已涂色砖块与夺旗锁定平台
+    // 实时绘制已涂色砖块
     const tileDrawSize = Math.ceil(cell);
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
@@ -747,9 +714,7 @@ export class GameRenderer {
         } else if (owner === 2) {
           ctx.fillStyle = TEAM_COLORS[2].main;
         } else {
-          ctx.fillStyle = this.map.flagControlled[idx]
-            ? 'rgba(250, 204, 21, 0.48)'
-            : 'rgba(226, 232, 240, 0.38)';
+          ctx.fillStyle = 'rgba(226, 232, 240, 0.38)';
         }
         ctx.fillRect(mapX + c * cell, mapY + r * cell, tileDrawSize, tileDrawSize);
       }
@@ -773,35 +738,6 @@ export class GameRenderer {
         ((vx2 - vx1) / TILE_SIZE) * cell,
         ((vy2 - vy1) / TILE_SIZE) * cell
       );
-    }
-
-    // 5座夺旗点实时占领与争夺脉冲状态
-    for (const flag of snap.flags) {
-      const fx = mapX + (flag.x / TILE_SIZE) * cell;
-      const fy = mapY + (flag.row + 0.5) * cell;
-      const rad = flag.size === 'large' ? 4.8 : 3.4;
-
-      // 正在拉锯争夺中的旗帜外圈闪烁提示
-      if (flag.progress !== 0 && Math.abs(flag.progress) < flag.maxProgress) {
-        const leanTeam: TeamId = flag.progress > 0 ? 1 : 2;
-        const pulse = 0.5 + 0.5 * Math.sin(this.time * 10);
-        ctx.save();
-        ctx.globalAlpha = 0.55 + pulse * 0.45;
-        ctx.strokeStyle = TEAM_COLORS[leanTeam].light;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(fx, fy, rad + 1.8 + pulse * 1.2, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      ctx.fillStyle = flag.owner === 0 ? '#E2E8F0' : TEAM_COLORS[flag.owner].main;
-      ctx.strokeStyle = flag.size === 'large' ? '#FACC15' : '#0F172A';
-      ctx.lineWidth = flag.size === 'large' ? 1.6 : 1.2;
-      ctx.beginPath();
-      ctx.arc(fx, fy, rad, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
     }
 
     // 存活玩家实时位置（本机玩家带金色高亮圈）
@@ -997,14 +933,6 @@ export class GameRenderer {
           roundRect(ctx, x + 0.8, y + 0.8, TILE_SIZE - 1.6, TILE_SIZE - 1.6, 5.5);
           ctx.stroke();
         }
-
-        if (this.map.flagControlled[idx] === 1) {
-          ctx.fillStyle = '#FACC15';
-          ctx.fillRect(x + 3, y + 1.5, TILE_SIZE - 6, 2.5);
-          ctx.fillStyle = '#0F172A';
-          ctx.fillRect(x + 4, y + 4.5, 2.5, 2.5);
-          ctx.fillRect(x + TILE_SIZE - 6.5, y + 4.5, 2.5, 2.5);
-        }
         ctx.restore();
       }
     }
@@ -1014,7 +942,7 @@ export class GameRenderer {
     const x = pad.col * TILE_SIZE;
     const y = (pad.row + 1) * TILE_SIZE;
     const w = pad.widthCols * TILE_SIZE;
-    const bounceOffset = pad.bounceTimer > 0 ? Math.sin((pad.bounceTimer / 0.35) * Math.PI) * 9 : 0;
+    const bounceOffset = pad.bounceTimer > 0 ? Math.sin((pad.bounceTimer / JUMP_PAD_BOUNCE_DURATION) * Math.PI) * 9 : 0;
     const fill = pad.owner === 0 ? '#FACC15' : TEAM_COLORS[pad.owner].main;
     const light = pad.owner === 0 ? '#FEF08A' : TEAM_COLORS[pad.owner].light;
 
@@ -1036,132 +964,6 @@ export class GameRenderer {
     ctx.fillStyle = light;
     roundRect(ctx, x + 10, y - 12 - bounceOffset, w - 20, 3.5, 2);
     ctx.fill();
-    ctx.restore();
-  }
-
-  private drawFlag(ctx: CanvasRenderingContext2D, flag: FlagState) {
-    const isLarge = flag.size === 'large';
-    const baseX = flag.x;
-    const baseY = (flag.row + 1) * TILE_SIZE;
-    const poleH = isLarge ? 56 : 38;
-    const bannerW = isLarge ? 34 : 24;
-    const bannerH = isLarge ? 22 : 16;
-
-    const color = flag.owner === 0 ? '#94A3B8' : TEAM_COLORS[flag.owner].main;
-    const light = flag.owner === 0 ? '#E2E8F0' : TEAM_COLORS[flag.owner].light;
-    const wave = Math.sin(this.time * 6 + flag.id) * (isLarge ? 4.2 : 3.5);
-    const hitPop = flag.hitFlash > 0 ? 1 + Math.sin((flag.hitFlash / 0.2) * Math.PI) * 0.12 : 1;
-
-    ctx.save();
-    ctx.translate(baseX, baseY);
-    ctx.scale(hitPop, hitPop);
-    ctx.translate(-baseX, -baseY);
-
-    // 旗杆底座
-    ctx.fillStyle = isLarge ? '#FACC15' : '#1E293B';
-    ctx.strokeStyle = '#1E293B';
-    ctx.lineWidth = 2;
-    const pedW = isLarge ? 22 : 14;
-    roundRect(ctx, baseX - pedW / 2, baseY - 6, pedW, 6, 2.5);
-    ctx.fill();
-    if (isLarge) ctx.stroke();
-
-    // 金属旗杆
-    ctx.strokeStyle = '#1E293B';
-    ctx.lineWidth = isLarge ? 4.5 : 3.5;
-    ctx.beginPath();
-    ctx.moveTo(baseX, baseY - 5);
-    ctx.lineTo(baseX, baseY - poleH);
-    ctx.stroke();
-
-    // 顶部圆球
-    ctx.fillStyle = '#FACC15';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(baseX, baseY - poleH - 2, isLarge ? 5 : 3.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // 飘动旗面
-    const bannerTop = baseY - poleH + 2;
-    const bannerBot = bannerTop + bannerH;
-    ctx.fillStyle = flag.hitFlash > 0.1 ? '#FFFFFF' : color;
-    ctx.strokeStyle = '#1E293B';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(baseX + 1.5, bannerTop);
-    ctx.quadraticCurveTo(
-      baseX + bannerW * 0.55,
-      bannerTop - 3 + wave,
-      baseX + bannerW,
-      bannerTop + bannerH * 0.28 + wave * 0.7
-    );
-    ctx.lineTo(baseX + bannerW * 0.84, bannerTop + bannerH * 0.72 + wave * 0.5);
-    ctx.quadraticCurveTo(
-      baseX + bannerW * 0.45,
-      bannerBot - 2 + wave * 0.3,
-      baseX + 1.5,
-      bannerBot
-    );
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // 旗面徽章（大型旗帜带双星/皇冠感高光）
-    ctx.fillStyle = light;
-    ctx.beginPath();
-    ctx.arc(baseX + bannerW * 0.4, bannerTop + bannerH * 0.5 + wave * 0.4, isLarge ? 4.2 : 3, 0, Math.PI * 2);
-    ctx.fill();
-    if (isLarge) {
-      ctx.fillStyle = '#FACC15';
-      ctx.beginPath();
-      ctx.arc(baseX + bannerW * 0.68, bannerTop + bannerH * 0.48 + wave * 0.5, 2.6, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    ctx.restore();
-
-    // 夺旗拉锯进度条（始终清晰显示在旗帜正上方）
-    ctx.save();
-    const barW = isLarge ? 66 : 48;
-    const barH = isLarge ? 9 : 7;
-    const barX = baseX - barW / 2;
-    const barY = baseY - poleH - (isLarge ? 22 : 18);
-    const leanTeam: TileOwner = flag.progress > 0 ? 1 : flag.progress < 0 ? 2 : 0;
-    const ratio = Math.min(1, Math.abs(flag.progress) / Math.max(1, flag.maxProgress));
-
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-    roundRect(ctx, barX - 1.5, barY - 1.5, barW + 3, barH + 3, 5);
-    ctx.fill();
-
-    if (ratio > 0 && leanTeam !== 0) {
-      ctx.fillStyle = TEAM_COLORS[leanTeam].main;
-      roundRect(ctx, barX, barY, Math.max(4, barW * ratio), barH, 3.5);
-      ctx.fill();
-      ctx.fillStyle = TEAM_COLORS[leanTeam].light;
-      roundRect(ctx, barX + 1, barY + 1, Math.max(2, barW * ratio - 2), 2.5, 1.5);
-      ctx.fill();
-    }
-
-    const absProg = Math.abs(flag.progress);
-    const label = `${absProg}/${flag.maxProgress}`;
-    ctx.font = `900 ${isLarge ? 11 : 10}px system-ui, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#0F172A';
-    ctx.lineWidth = 3;
-    ctx.strokeText(label, baseX, barY - 4);
-    ctx.fillStyle = leanTeam === 0 ? '#CBD5E1' : TEAM_COLORS[leanTeam].light;
-    ctx.fillText(label, baseX, barY - 4);
-
-    if (flag.captureFlash > 0) {
-      ctx.strokeStyle = light;
-      ctx.globalAlpha = flag.captureFlash;
-      ctx.lineWidth = 3.5;
-      ctx.beginPath();
-      ctx.arc(baseX, baseY - poleH * 0.6, (isLarge ? 24 : 18) + (0.7 - flag.captureFlash) * 44, 0, Math.PI * 2);
-      ctx.stroke();
-    }
     ctx.restore();
   }
 
@@ -1230,7 +1032,7 @@ export class GameRenderer {
     // 脚底队色柔光圈（根据离地高度动态缩放，增强立体跳跃空间感）
     const teamPal = TEAM_COLORS[p.team];
     const anim = this.playerAnims.get(p.id);
-    const shadowScale = p.onGround ? 1 : Math.max(0.55, 1 - Math.abs(p.vy) / 1600);
+    const shadowScale = p.onGround ? 1 : Math.max(0.55, 1 - Math.abs(p.vy) / 1344);
     ctx.fillStyle = teamPal.glow;
     ctx.beginPath();
     ctx.ellipse(0, p.height * 0.52, 14 * shadowScale, 4.5 * shadowScale, 0, 0, Math.PI * 2);
@@ -1323,19 +1125,19 @@ export class GameRenderer {
       }
 
       // 1. 触发二段跳 360° 空中前空翻
-      if (!p.onGround && anim.prevJumpsLeft > 0 && p.jumpsLeft === 0 && p.vy < -250) {
+      if (!p.onGround && anim.prevJumpsLeft > 0 && p.jumpsLeft === 0 && p.vy < -210) {
         anim.flipAngle = -p.facing * Math.PI * 2;
       }
       if (Math.abs(anim.flipAngle) > 0.05) {
-        const spinStep = Math.sign(anim.flipAngle) * Math.min(Math.abs(anim.flipAngle), dt * 21);
+        const spinStep = Math.sign(anim.flipAngle) * Math.min(Math.abs(anim.flipAngle), dt * 17.64);
         anim.flipAngle -= spinStep;
       } else {
         anim.flipAngle = 0;
       }
 
       // 2. 落地瞬间左右双团卡通烟尘爆散（下落越快尘团越明显）
-      if (!anim.prevOnGround && p.onGround && anim.prevVy > 220) {
-        const power = Math.min(1.5, anim.prevVy / 520);
+      if (!anim.prevOnGround && p.onGround && anim.prevVy > 184.8) {
+        const power = Math.min(1.5, anim.prevVy / 436.8);
         const pal = TEAM_COLORS[p.team];
         for (const dir of [-1, 1]) {
           this.spawnDust(
@@ -1358,10 +1160,10 @@ export class GameRenderer {
       }
 
       // 3. 奔跑脚底循环小烟尘
-      if (p.onGround && Math.abs(p.vx) > 95) {
+      if (p.onGround && Math.abs(p.vx) > 59.85) {
         anim.dustTimer -= dt;
         if (anim.dustTimer <= 0) {
-          anim.dustTimer = 0.11;
+          anim.dustTimer = 0.174603174603175;
           this.spawnDust(
             p.x - p.facing * 8,
             p.y + p.height * 0.44,
@@ -1372,14 +1174,14 @@ export class GameRenderer {
           );
         }
       } else {
-        anim.dustTimer = 0.04;
+        anim.dustTimer = 0.0634920634920635;
       }
 
       // 4. 贴墙滑行摩擦小颜料碎屑
-      if (!p.onGround && p.onWall !== 0 && p.vy > 40) {
+      if (!p.onGround && p.onWall !== 0 && p.vy > 33.6) {
         anim.wallSparkTimer -= dt;
         if (anim.wallSparkTimer <= 0) {
-          anim.wallSparkTimer = 0.08;
+          anim.wallSparkTimer = 0.126984126984127;
           this.spawnDust(
             p.x + p.onWall * (p.width * 0.48),
             p.y + 4,
@@ -1392,11 +1194,11 @@ export class GameRenderer {
       }
 
       // 5. 高速弹跳板冲天 / 二段跳空翻 / 蹬墙跳：生成炫酷队色残影拖尾
-      const isHighSpeedAir = !p.onGround && (p.vy < -720 || Math.abs(anim.flipAngle) > 0.25 || Math.abs(p.vx) > 300);
+      const isHighSpeedAir = !p.onGround && (p.vy < -604.8 || Math.abs(anim.flipAngle) > 0.25 || Math.abs(p.vx) > 189);
       if (isHighSpeedAir) {
         anim.afterimageTimer -= dt;
         if (anim.afterimageTimer <= 0) {
-          anim.afterimageTimer = 0.042;
+          anim.afterimageTimer = 0.0666666666666667;
           if (this.afterimages.length > 28) this.afterimages.shift();
           this.afterimages.push({
             x: p.x,
@@ -1597,7 +1399,7 @@ export class GameRenderer {
 
       // 旋转虚线外边界
       ctx.globalAlpha = 0.65 + pulse * 0.35;
-      ctx.strokeStyle = b.fuseTimer < 0.6 ? '#EF4444' : pal.main;
+      ctx.strokeStyle = b.fuseTimer < 0.952380952380952 ? '#EF4444' : pal.main;
       ctx.lineWidth = 3;
       ctx.setLineDash([10, 7]);
       ctx.lineDashOffset = -this.time * 42;
@@ -1657,7 +1459,7 @@ export class GameRenderer {
       ctx.lineWidth = 3.5;
       const txt = `${Math.max(0.1, b.fuseTimer).toFixed(1)}s`;
       ctx.strokeText(txt, 0, -21);
-      ctx.fillStyle = b.fuseTimer < 0.7 ? '#FCA5A5' : '#FEF08A';
+      ctx.fillStyle = b.fuseTimer < 1.11111111111111 ? '#FCA5A5' : '#FEF08A';
       ctx.fillText(txt, 0, -21);
     }
 

@@ -362,12 +362,6 @@ class ColorClashApp {
       case 'pickup':
         this.sound.playPickup(ev.kind);
         break;
-      case 'flag_hit':
-        this.sound.playFlagHit(Math.abs(ev.progress) / Math.max(1, ev.maxProgress));
-        break;
-      case 'flag':
-        this.sound.playFlagCapture();
-        break;
       case 'bomb_throw':
         this.sound.playBombThrow();
         break;
@@ -417,9 +411,7 @@ class ColorClashApp {
       const won = snap.winner === me.team;
 
       const sorted = [...snap.players].sort(
-        (a, b) =>
-          b.paintedTiles + b.kills * 18 + b.flagsCaptured * 12 -
-          (a.paintedTiles + a.kills * 18 + a.flagsCaptured * 12)
+        (a, b) => b.paintedTiles + b.kills * 18 - (a.paintedTiles + a.kills * 18)
       );
       const isMvp = sorted[0]?.id === me.id;
       const reward = applyMatchReward(this.profile, won, isDraw, isMvp);

@@ -1,15 +1,12 @@
 import { getRankInfo, SKIN_MAP, SKINS } from '@shared/skins';
 import type { SkinId, TeamId, WeaponType, WorldSnapshot } from '@shared/types';
-import { MATCH_DURATION, OWNED_FLAG_MOVE_MULTIPLIER, OWNED_FLAG_RELOAD_MULTIPLIER, SANDBOX_PAINT_INTERVAL } from '@shared/engine/GameWorld';
+import { MATCH_DURATION, SANDBOX_PAINT_INTERVAL } from '@shared/engine/GameWorld';
 import { WEAPON_MAP, WEAPONS, type ActiveWeaponType } from '@shared/weapons';
 import { drawCartoonAvatar } from '../render/AvatarRenderer';
 import { TEAM_COLORS } from '../render/ThemeConfig';
 import type { PlayerProfile } from '../storage';
 import { ICONS } from './icons';
 import type { PkGuideCue } from './PkGuide';
-
-const PK_FLAG_MOVE_PERCENT = Math.round((OWNED_FLAG_MOVE_MULTIPLIER - 1) * 100);
-const PK_FLAG_RELOAD_PERCENT = Math.round((OWNED_FLAG_RELOAD_MULTIPLIER - 1) * 100);
 
 export interface UIActions {
   onSelectSkin: (skin: SkinId) => void;
@@ -239,15 +236,14 @@ export class UIManager {
                   <div class="w-stat-segs">${renderRatingSegments(weaponDef.ratings.range, weaponDef.accent)}</div>
                 </div>
                 <div class="w-stat-row">
-                  <span class="w-stat-lbl">夺旗</span>
-                  <div class="w-stat-segs">${renderRatingSegments(weaponDef.ratings.flag, weaponDef.accent)}</div>
+                  <span class="w-stat-lbl">火力</span>
+                  <div class="w-stat-segs">${renderRatingSegments(weaponDef.ratings.power, weaponDef.accent)}</div>
                 </div>
               </div>
               <div class="weapon-specs-row" id="ui-weapon-specs">
                 <span class="w-spec-chip">弹匣 ${weaponDef.clipSize}发</span>
                 <span class="w-spec-chip">伤害 ${weaponDef.damage}</span>
-                <span class="w-spec-chip">夺旗 +${weaponDef.flagDamage}</span>
-                <span class="w-spec-chip">充墨 ${weaponDef.reloadTime}s</span>
+                <span class="w-spec-chip">充墨 ${weaponDef.reloadTime.toFixed(2)}s</span>
               </div>
             </div>
 
@@ -257,7 +253,7 @@ export class UIManager {
               </button>
               ${this.actions.onStartSandbox
                 ? '<button type="button" class="tip-footer sandbox-menu-button" id="btn-sandbox">武器沙盒</button>'
-                : '<div class="tip-footer">6大角色专属染色武器 · 54格宽幅战场 · 射击拉锯夺旗</div>'}
+                : '<div class="tip-footer">6大角色专属染色武器 · 54格宽幅战场 · 团队涂色竞技</div>'}
             </div>
           </div>
         </div>
@@ -308,8 +304,8 @@ export class UIManager {
             <div class="w-stat-segs">${renderRatingSegments(nextWeapon.ratings.range, nextWeapon.accent)}</div>
           </div>
           <div class="w-stat-row">
-            <span class="w-stat-lbl">夺旗</span>
-            <div class="w-stat-segs">${renderRatingSegments(nextWeapon.ratings.flag, nextWeapon.accent)}</div>
+            <span class="w-stat-lbl">火力</span>
+            <div class="w-stat-segs">${renderRatingSegments(nextWeapon.ratings.power, nextWeapon.accent)}</div>
           </div>
         `;
       }
@@ -319,8 +315,7 @@ export class UIManager {
         wSpecsEl.innerHTML = `
           <span class="w-spec-chip">弹匣 ${nextWeapon.clipSize}发</span>
           <span class="w-spec-chip">伤害 ${nextWeapon.damage}</span>
-          <span class="w-spec-chip">夺旗 +${nextWeapon.flagDamage}</span>
-          <span class="w-spec-chip">充墨 ${nextWeapon.reloadTime}s</span>
+          <span class="w-spec-chip">充墨 ${nextWeapon.reloadTime.toFixed(2)}s</span>
         `;
       }
 
@@ -416,7 +411,7 @@ export class UIManager {
             <div><p>${team === 1 ? '蓝队' : '红队'}</p><h1>选择角色</h1></div>
             <span class="pk-selection-timer" aria-label="剩余选角时间">10</span>
           </header>
-          <p class="pk-selection-goal">${ICONS.flag}<span>${MATCH_DURATION} 秒后，涂色占比更高的一队获胜。</span></p>
+          <p class="pk-selection-goal">${ICONS.paint}<span>${MATCH_DURATION} 秒后，涂色占比更高的一队获胜。</span></p>
           <div class="pk-role-grid">
             ${SKINS.map(({ id, name, weapon }) => `
               <button type="button" class="pk-role" data-skin="${id}" disabled aria-pressed="${id === initialSkin}">
@@ -484,7 +479,7 @@ export class UIManager {
 
         <div class="intro-banner" id="hud-intro-banner">
           <h2>3V3 涂色开战!</h2>
-          <p>射击夺旗争夺平台 · 占领后就近复活</p>
+          <p>踩踏、贴墙、射击涂色 · 60秒占比高者获胜</p>
         </div>
 
         <!-- 醒目的被击杀提示 + 居中复活倒计时 -->
@@ -703,8 +698,8 @@ export class UIManager {
     const orangePct = 100 - bluePct;
 
     const sorted = [...snap.players].sort((a, b) => {
-      const scoreA = a.paintedTiles + a.kills * 18 + a.flagsCaptured * 12;
-      const scoreB = b.paintedTiles + b.kills * 18 + b.flagsCaptured * 12;
+      const scoreA = a.paintedTiles + a.kills * 18;
+      const scoreB = b.paintedTiles + b.kills * 18;
       return scoreB - scoreA;
     });
     const mvpId = sorted[0]?.id;
@@ -747,7 +742,6 @@ export class UIManager {
                     </div>
                     <div class="stat-metrics">
                       <span class="stat-metric-item">${ICONS.paint}${p.paintedTiles}</span>
-                      <span class="stat-metric-item">${ICONS.flag}${p.flagsCaptured}</span>
                       <span class="stat-metric-item">${ICONS.ko}${p.kills}</span>
                     </div>
                   </div>
@@ -793,20 +787,10 @@ function bindPkGuide(track: HTMLElement) {
   const content: Record<PkGuideCue, { label: string; title: string; detail: string }> = {
     opening: {
       label: '开打',
-      title: '踩地、贴墙就能涂色',
+      title: '踩地、贴墙和子弹都能涂色',
       detail: keyboard.matches
         ? 'A / D 或左右键移动 · 空格跳跃 · 武器自动开火'
         : '摇杆移动 · 点按跳跃 · 武器自动开火',
-    },
-    flag: {
-      label: '夺旗',
-      title: '朝向旗帜，打满进度就占领',
-      detail: '占领后整段平台变成你的队色',
-    },
-    captured: {
-      label: '已占领',
-      title: '站在本队旗点平台上获得加成',
-      detail: `移速 +${PK_FLAG_MOVE_PERCENT}% · 换弹速度 +${PK_FLAG_RELOAD_PERCENT}%`,
     },
   };
   let current: PkGuideCue | undefined;

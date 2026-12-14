@@ -1,6 +1,5 @@
 import { TILE_SIZE, type ParsedMap } from '../maps';
 import type {
-  FlagState,
   JumpPadState,
   PickupState,
   PlayerInput,
@@ -40,7 +39,6 @@ export class BotAIController {
     map: ParsedMap,
     tileOwners: Uint8Array,
     players: PlayerState[],
-    flags: FlagState[],
     jumpPads: JumpPadState[],
     pickups: PickupState[],
     dt: number
@@ -76,7 +74,7 @@ export class BotAIController {
     mem.turnLockTimer = Math.max(0, mem.turnLockTimer - dt);
 
     const movedDist = distance(bot.x - mem.lastX, bot.y - mem.lastY);
-    if (movedDist < 24 * dt) {
+    if (movedDist < 15.12 * dt) {
       mem.stuckTimer += dt;
     } else {
       mem.stuckTimer = Math.max(0, mem.stuckTimer - dt * 2.5);
@@ -85,7 +83,6 @@ export class BotAIController {
     mem.lastY = bot.y;
 
     const aimRange = bot.weapon !== 'none' ? WEAPON_MAP[bot.weapon].aimRange : 240;
-    const engageRange = Math.min(260, aimRange * 0.85);
 
     // 1. 智能投掷炸弹（面向前方 4 格区域有敌军或高价值未染色区域时投出）
     let useBomb = false;
@@ -109,7 +106,7 @@ export class BotAIController {
       }
     }
 
-    // 2. 近身敌情优先接敌；平时按出生地由近及远抢占/守卫夺旗点
+    // 2. 近身敌情优先接敌；平时优先拾取水滴炸弹并在全图积极涂色
     const threatEnemy = this.findNearbyThreat(bot, players, aimRange, mem.engagedEnemyId);
     if (threatEnemy) {
       const prevEngagedId = mem.engagedEnemyId;
@@ -119,11 +116,11 @@ export class BotAIController {
       if (prevEngagedId !== threatEnemy.id) {
         mem.turnLockTimer = 0;
       }
-      if (mem.stuckTimer > 0.55) {
+      if (mem.stuckTimer > 0.873015873015873) {
         mem.currentMoveDir = mem.currentMoveDir === 1 ? -1 : 1;
-        mem.turnLockTimer = 0.42;
+        mem.turnLockTimer = 0.666666666666667;
         mem.stuckTimer = 0;
-        mem.jumpHoldTimer = 0.22;
+        mem.jumpHoldTimer = 0.349206349206349;
         mem.jumpCooldownTimer = 0;
       }
     } else {
@@ -133,18 +130,18 @@ export class BotAIController {
       }
       if (
         mem.retargetTimer <= 0 ||
-        mem.stuckTimer > 0.55 ||
+        mem.stuckTimer > 0.873015873015873 ||
         distance(mem.targetX - bot.x, mem.targetY - bot.y) < 40
       ) {
-        const target = this.pickBestTarget(bot, map, tileOwners, flags, jumpPads, pickups);
+        const target = this.pickBestTarget(bot, map, tileOwners, jumpPads, pickups);
         mem.targetX = target.x;
         mem.targetY = target.y;
-        mem.retargetTimer = 1.2 + this.random() * 0.9;
-        if (mem.stuckTimer > 0.55) {
+        mem.retargetTimer = 1.9047619047619 + this.random() * 1.42857142857143;
+        if (mem.stuckTimer > 0.873015873015873) {
           mem.currentMoveDir = mem.currentMoveDir === 1 ? -1 : 1;
-          mem.turnLockTimer = 0.42;
+          mem.turnLockTimer = 0.666666666666667;
           mem.stuckTimer = 0;
-          mem.jumpHoldTimer = 0.22;
+          mem.jumpHoldTimer = 0.349206349206349;
           mem.jumpCooldownTimer = 0;
         }
       }
@@ -189,10 +186,10 @@ export class BotAIController {
         if (desiredDir !== mem.currentMoveDir) {
           if (threatEnemy && Math.abs(dx) > 36) {
             mem.currentMoveDir = desiredDir;
-            mem.turnLockTimer = 0.2;
+            mem.turnLockTimer = 0.317460317460317;
           } else if (mem.turnLockTimer <= 0) {
             mem.currentMoveDir = desiredDir;
-            mem.turnLockTimer = 0.34; // 每次转向至少稳跑 0.34 秒，彻底根治原地抽搐
+            mem.turnLockTimer = 0.53968253968254; // 每次转向至少稳跑约 0.54 秒，彻底根治原地抽搐
           }
         }
       }
@@ -201,7 +198,7 @@ export class BotAIController {
         const wallCol = Math.floor((bot.x + bot.onWall * (bot.width * 0.5 + 8)) / TILE_SIZE);
         if (wallCol <= 0 || wallCol >= map.cols - 1) {
           mem.currentMoveDir = -bot.onWall as 1 | -1;
-          mem.turnLockTimer = 0.4;
+          mem.turnLockTimer = 0.634920634920635;
         }
       }
       moveX = mem.currentMoveDir;
@@ -210,21 +207,21 @@ export class BotAIController {
     // 5. 脉冲式跳跃 / 二段跳 / 蹬墙跳决策
     const wantTriggerJump = () => {
       if (mem!.jumpCooldownTimer <= 0 && mem!.jumpHoldTimer <= 0) {
-        mem!.jumpHoldTimer = 0.22;
-        mem!.jumpCooldownTimer = 0.36;
+        mem!.jumpHoldTimer = 0.349206349206349;
+        mem!.jumpCooldownTimer = 0.571428571428571;
       }
     };
 
     if (bot.onWall !== 0 && !bot.onGround && mem.jumpCooldownTimer <= 0) {
       if (dy < -16 || this.random() < 0.2) {
         mem.wallJumpDir = -bot.onWall as 1 | -1;
-        mem.wallJumpTimer = 0.28;
-        mem.turnLockTimer = 0.32;
+        mem.wallJumpTimer = 0.444444444444444;
+        mem.turnLockTimer = 0.507936507936508;
         wantTriggerJump();
       }
     }
 
-    if (!bot.onGround && bot.jumpsLeft > 0 && bot.vy > -40 && dy < -TILE_SIZE * 1.4 && mem.jumpCooldownTimer <= 0) {
+    if (!bot.onGround && bot.jumpsLeft > 0 && bot.vy > -33.6 && dy < -TILE_SIZE * 1.4 && mem.jumpCooldownTimer <= 0) {
       wantTriggerJump();
     }
 
@@ -248,56 +245,20 @@ export class BotAIController {
       }
     }
 
-    // 5.1 战斗姿态：近身有敌军时优先面向敌军稳定输出；平时靠近可争夺旗帜时微步面向旗帜射击直至换边
-    if (bot.weapon !== 'none' && bot.onGround && mem.wallJumpTimer <= 0) {
-      if (threatEnemy) {
-        const edx = Math.abs(threatEnemy.x - bot.x);
-        const edy = Math.abs(threatEnemy.y - bot.y);
-        const combatHoldDist = Math.min(135, aimRange * 0.48);
-        if (edx < combatHoldDist && edy < 115) {
-          const aimDir: 1 | -1 = threatEnemy.x >= bot.x ? 1 : -1;
-          moveX = aimDir * 0.25;
-          mem.currentMoveDir = aimDir;
-        }
-      } else {
-        const homeSpawn = this.getHomeSpawn(bot, map);
-        let nearFlag: FlagState | null = null;
-        let nearScore = Infinity;
-        for (const flag of flags) {
-          const shootable = bot.team === 1 ? flag.progress < flag.maxProgress : flag.progress > -flag.maxProgress;
-          if (!shootable) continue;
-          const fdx = Math.abs(flag.x - bot.x);
-          const fdy = Math.abs(flag.y - bot.y);
-          if (fdx < engageRange && fdy < 65) {
-            const baseDist = distance(flag.x - homeSpawn.x, flag.y - homeSpawn.y);
-            const rank = (flag.owner !== bot.team ? 0 : 1000) + baseDist + fdx * 0.25;
-            if (rank < nearScore) {
-              nearScore = rank;
-              nearFlag = flag;
-            }
-          }
-        }
-        if (nearFlag) {
-          const aimDir: 1 | -1 = nearFlag.x >= bot.x ? 1 : -1;
-          moveX = aimDir * 0.25;
-          mem.currentMoveDir = aimDir;
-        }
+    // 5.1 战斗姿态：近身有敌军时优先面向敌军稳定输出
+    if (bot.weapon !== 'none' && bot.onGround && mem.wallJumpTimer <= 0 && threatEnemy) {
+      const edx = Math.abs(threatEnemy.x - bot.x);
+      const edy = Math.abs(threatEnemy.y - bot.y);
+      const combatHoldDist = Math.min(135, aimRange * 0.48);
+      if (edx < combatHoldDist && edy < 115) {
+        const aimDir: 1 | -1 = threatEnemy.x >= bot.x ? 1 : -1;
+        moveX = aimDir * 0.25;
+        mem.currentMoveDir = aimDir;
       }
     }
 
     const jump = mem.jumpHoldTimer > 0;
     return { moveX, jump, bomb: useBomb };
-  }
-
-  private getHomeSpawn(bot: PlayerState, map: ParsedMap): { x: number; y: number } {
-    const list = bot.team === 1 ? map.spawnsTeam1 : map.spawnsTeam2;
-    if (list.length > 0) {
-      return list[bot.slotIndex % list.length];
-    }
-    return {
-      x: bot.team === 2 ? TILE_SIZE * 3 : (map.cols - 3) * TILE_SIZE,
-      y: (map.rows - 4) * TILE_SIZE,
-    };
   }
 
   private findNearbyThreat(
@@ -336,51 +297,18 @@ export class BotAIController {
     bot: PlayerState,
     map: ParsedMap,
     tileOwners: Uint8Array,
-    flags: FlagState[],
     jumpPads: JumpPadState[],
     pickups: PickupState[]
   ): { x: number; y: number } {
     let bestScore = -Infinity;
     let bestPos = { x: map.cols * TILE_SIZE * 0.5, y: map.rows * TILE_SIZE * 0.5 };
-    const aimRange = bot.weapon !== 'none' ? WEAPON_MAP[bot.weapon].aimRange : 240;
-    const homeSpawn = this.getHomeSpawn(bot, map);
 
-    // 1. 平时优先按己方出生地由近及远抢占/夺回/加固夺旗点
-    for (const flag of flags) {
-      const shootable = bot.team === 1 ? flag.progress < flag.maxProgress : flag.progress > -flag.maxProgress;
-      if (!shootable) continue;
-      const stanceDist =
-        flag.size === 'large'
-          ? Math.min(108, Math.max(64, aimRange * 0.45))
-          : Math.min(68, Math.max(48, aimRange * 0.35));
-      const side = bot.x <= flag.x ? -1 : 1;
-      const stanceX = Math.max(TILE_SIZE * 2, Math.min((map.cols - 2) * TILE_SIZE, flag.x + side * stanceDist));
-      const baseDist = distance(flag.x - homeSpawn.x, flag.y - homeSpawn.y);
-      const botDist = distance(stanceX - bot.x, flag.y - bot.y);
-
-      let score: number;
-      if (flag.owner !== bot.team) {
-        score = 2200 - baseDist * 1.0 - botDist * 0.15 + this.random() * 12;
-      } else {
-        const damageRatio = 1 - Math.abs(flag.progress) / flag.maxProgress;
-        score =
-          damageRatio >= 0.2
-            ? 1750 - baseDist * 1.0 - botDist * 0.15 + damageRatio * 120
-            : 420 - baseDist * 0.2 - botDist * 0.3;
-      }
-
-      if (score > bestScore) {
-        bestScore = score;
-        bestPos = { x: stanceX, y: flag.y };
-      }
-    }
-
-    // 2. 顺路颜料炸弹补给（极近顺路直接捡，远端作为旗帜控稳后的次优目标）
+    // 1. 颜料炸弹水滴补给（近距离高优先顺路拾取）
     for (const p of pickups) {
       if (!p.active) continue;
       if (p.kind === 'drop' && !bot.hasBomb) {
         const dist = distance(p.x - bot.x, p.y - bot.y);
-        const score = dist < 95 ? 1950 - dist : 500 - dist * 0.55 + this.random() * 35;
+        const score = dist < 140 ? 900 - dist : 460 - dist * 0.5 + this.random() * 35;
         if (score > bestScore) {
           bestScore = score;
           bestPos = { x: p.x, y: p.y };
@@ -388,10 +316,10 @@ export class BotAIController {
       }
     }
 
-    // 3. 己方占满夺旗点后，就近补涂空白或敌方砖块
-    for (let i = 0; i < 16; i++) {
+    // 2. 全图巡游并优先涂染空白或敌方砖块
+    for (let i = 0; i < 28; i++) {
       const idx = map.paintableIndices[Math.floor(this.random() * map.paintableIndices.length)];
-      if (map.flagControlled[idx] === 1 || tileOwners[idx] === bot.team) continue;
+      if (tileOwners[idx] === bot.team) continue;
       const col = idx % map.cols;
       const row = Math.floor(idx / map.cols);
       if (row <= 1 || map.solid[(row - 1) * map.cols + col] === 1) continue;
@@ -399,7 +327,7 @@ export class BotAIController {
       const ty = (row - 0.5) * TILE_SIZE;
       const dist = distance(tx - bot.x, ty - bot.y);
       const isEnemyTile = tileOwners[idx] !== 0;
-      const score = (isEnemyTile ? 390 : 350) - dist * 0.45 + this.random() * 75;
+      const score = (isEnemyTile ? 520 : 460) - dist * 0.42 + this.random() * 90;
       if (score > bestScore) {
         bestScore = score;
         bestPos = { x: tx, y: ty };

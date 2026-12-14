@@ -64,22 +64,6 @@ export interface PlayerState {
   paintedTiles: number;
   kills: number;
   deaths: number;
-  flagsCaptured: number;
-}
-
-export interface FlagState {
-  id: number;
-  col: number;
-  row: number;
-  x: number;
-  y: number;
-  size: 'small' | 'large';
-  owner: TileOwner;
-  progress: number; // -maxProgress (红方满) .. 0 (中立) .. +maxProgress (蓝方满)
-  maxProgress: number;
-  groupTileIndices: number[];
-  captureFlash: number;
-  hitFlash: number;
 }
 
 export interface JumpPadState {
@@ -132,7 +116,7 @@ export interface BombState {
   radius: number;
   blastRadius: number;
   landed: boolean;
-  fuseTimer: number; // 着地后 2.0 秒爆炸
+  fuseTimer: number; // 着地后的剩余引信时间（秒）
   maxFuse: number;
   bounces: number;
 }
@@ -158,8 +142,6 @@ export type WorldEvent =
   | { type: 'bomb_throw'; x: number; y: number; team: TeamId }
   | { type: 'bomb_bounce'; x: number; y: number }
   | { type: 'bomb'; x: number; y: number; radius: number; team: TeamId; kills: number; victimIds: string[] }
-  | { type: 'flag_hit'; x: number; y: number; team: TeamId; progress: number; maxProgress: number }
-  | { type: 'flag'; x: number; y: number; team: TeamId; count: number }
   | { type: 'hit'; x: number; y: number; team: TeamId }
   | { type: 'kill'; x: number; y: number; victimTeam: TeamId; killerTeam: TeamId; via: 'gun' | 'bomb' }
   | { type: 'match_start' }
@@ -173,7 +155,6 @@ export interface WorldSnapshot {
   mapId: string;
   theme: ThemeId;
   players: PlayerState[];
-  flags: FlagState[];
   jumpPads: JumpPadState[];
   pickups: PickupState[];
   projectiles: ProjectileState[];

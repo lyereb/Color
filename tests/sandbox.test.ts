@@ -28,65 +28,69 @@ test('characters and bots spawn at 150 HP and bots respawn at full health', () =
   assert.fail('The target should be defeated and respawn at full health');
 });
 
-test('standing on a captured friendly flag platform boosts movement and reloading', () => {
-  const map: MapDef = {
-    id: 'flag-test-lane', name: 'Flag test lane', subtitle: '', theme: 'skatepark',
-    layout: [
-      '########################',
-      '#......................#',
-      '#......................#',
-      '#.....1....F...........#',
-      '#...##############.....#',
-      '#......................#',
-      '########################',
-    ],
-  };
-  const world = new GameWorld(map, GameWorld.createSinglePlayerSlots('Tester', 'wizard').slice(0, 1));
+test('former flag platforms can be painted by stepping and shooting, and players respawn only on their own side', () => {
+  const slots: SlotSetup[] = [
+    { slotIndex: 0, id: playerId, name: 'Blue', team: 1, isBot: false, skin: 'duck' },
+    { slotIndex: 3, id: 'enemy', name: 'Red', team: 2, isBot: false, skin: 'wizard' },
+  ];
+  const world = new GameWorld('skatepark', slots);
   world.startImmediately();
-  const player = world.players[0];
-  const flag = world.flags[0];
-  const startX = player.x;
-  const platformY = (flag.row + 1) * TILE_SIZE - player.height / 2 - 0.01;
+  const [blue, red] = world.players;
+  const cols = world.map.cols;
+  const centerX = (cols * TILE_SIZE) / 2;
 
-  const position = (y: number, onGround: boolean) => {
-    Object.assign(player, { x: startX, y, vx: 0, vy: 0, onGround });
-  };
-  const measure = (y: number, onGround: boolean) => {
-    position(y, onGround);
-    player.weaponAmmo = 0;
-    player.weaponReloadTimer = 1;
-    world.setPlayerInput(player.id, { moveX: 1, jump: false, bomb: false });
-    for (let frame = 0; frame < 6; frame++) world.step(stepSeconds);
-    return { speed: player.vx, reload: 1 - player.weaponReloadTimer };
-  };
+  // 1. Central former flag platform (row 10, cols 20..31) can be painted directly by stepping on it
+  const midRow = 10;
+  const midCol = 25;
+  blue.x = (midCol + 0.5) * TILE_SIZE;
+  blue.y = midRow * TILE_SIZE - blue.height / 2 - 0.01;
+  blue.onGround = true;
+  world.setPlayerInput(blue.id, { moveX: 0, jump: false, bomb: false });
+  world.step(stepSeconds);
+  assert.equal(world.tileOwners[midRow * cols + midCol], 1);
 
-  const neutral = measure(platformY, true);
-  assert.equal(flag.owner, 0);
-  assert.ok(neutral.speed > 0);
-  assert.ok(Math.abs(neutral.reload - 6 * stepSeconds) < 1e-9);
+  // 2. Upper-left former flag platform (row 6, cols 7..12) can be painted directly by a bullet hitting it
+  const upperRow = 6;
+  const upperCol = 10;
+  assert.equal(world.tileOwners[upperRow * cols + upperCol], 0);
+  red.x = (upperCol + 0.5) * TILE_SIZE;
+  red.y = (upperRow - 2) * TILE_SIZE;
+  red.facing = 1;
+  red.weaponAmmo = red.weaponMaxAmmo;
+  red.weaponReloadTimer = 0;
+  red.weaponCooldown = 0;
+  // Aim downward onto the platform by spawning above and shooting a blaster/cannon/etc., or shooting horizontally at a raised block:
+  // Place red on row 6's left neighbor (row 5 wall) or shoot horizontally into a former flag platform at row 15 from row 14.
+  const lowerPlatformRow = 15;
+  const lowerPlatformCol = 9;
+  red.x = (lowerPlatformCol - 3) * TILE_SIZE;
+  red.y = (lowerPlatformRow + 0.5) * TILE_SIZE;
+  red.facing = 1;
+  red.weaponAmmo = red.weaponMaxAmmo;
+  red.weaponReloadTimer = 0;
+  red.weaponCooldown = 0;
+  world.setPlayerInput(red.id, { moveX: 0, jump: false, bomb: false });
+  for (let frame = 0; frame < 30 && world.tileOwners[lowerPlatformRow * cols + lowerPlatformCol] === 0; frame++) {
+    world.step(stepSeconds);
+  }
+  assert.equal(world.tileOwners[lowerPlatformRow * cols + lowerPlatformCol], 2);
 
-  position(platformY, true);
-  player.facing = 1;
-  player.weaponAmmo = player.weaponMaxAmmo;
-  player.weaponReloadTimer = 0;
-  player.weaponCooldown = 0;
-  world.setPlayerInput(player.id, { moveX: 0, jump: false, bomb: false });
-  for (let frame = 0; frame < 240 && flag.owner === 0; frame++) world.step(stepSeconds);
-  assert.equal(flag.owner, player.team);
-
-  const friendly = measure(platformY, true);
-  assert.ok(Math.abs(friendly.speed / neutral.speed - 1.1) < 1e-9);
-  assert.ok(Math.abs(friendly.reload / neutral.reload - 1.5) < 1e-9);
-
-  assert.deepEqual(measure(platformY - TILE_SIZE, false), neutral);
-  assert.equal(player.onGround, false);
-
-  const floorRow = map.layout.length - 1;
-  assert.deepEqual(measure(floorRow * TILE_SIZE - player.height / 2 - 0.01, true), neutral);
-  assert.equal(world.tileOwners[floorRow * world.map.cols + Math.floor(startX / TILE_SIZE)], player.team);
-
-  player.team = 2;
-  assert.deepEqual(measure(platformY, true), neutral);
+  // 3. Defeated players respawn strictly at their own side's left/right spawn points
+  for (const [player, expectedSide] of [
+    [blue, world.map.spawnsTeam1],
+    [red, world.map.spawnsTeam2],
+  ] as const) {
+    player.x = centerX;
+    player.y = 10 * TILE_SIZE;
+    player.alive = false;
+    player.respawnTimer = stepSeconds;
+    world.step(stepSeconds);
+    assert.equal(player.alive, true);
+    const spawn = expectedSide[player.slotIndex % expectedSide.length];
+    assert.equal(player.x, spawn.x);
+    assert.equal(player.y, spawn.y);
+    assert.ok(player.team === 1 ? player.x > centerX : player.x < centerX);
+  }
 });
 
 test('all six weapons can repeatedly defeat the practice bots in the same untimed session', () => {
@@ -161,6 +165,29 @@ test('a regular round keeps skin weapons and the match clock', () => {
   assert.equal(world.phase, 'settling');
 });
 
+test('baseline movement preserves the current running speed and jump arc', () => {
+  const floor = '#'.repeat(50);
+  const empty = '#' + '.'.repeat(48) + '#';
+  const spawn = '#.......1' + '.'.repeat(40) + '#';
+  const map: MapDef = {
+    id: 'movement-lane', name: 'Movement lane', subtitle: '', theme: 'skatepark',
+    layout: [floor, ...Array<string>(10).fill(empty), spawn, floor, floor],
+  };
+  const slots: SlotSetup[] = [{ slotIndex: 0, id: playerId, name: 'Tester', team: 1, isBot: false, skin: 'duck' }];
+  const world = new GameWorld(map, slots, () => 0.5, { paintTiles: [] });
+  const player = world.players[0];
+  for (let tick = 0; tick < 10; tick++) world.step(stepSeconds);
+  assert.equal(player.onGround, true);
+  const { x: startX, y: startY } = player;
+  for (let tick = 0; tick < 60; tick++) {
+    world.setPlayerInput(playerId, { moveX: 1, jump: tick < 45, bomb: false });
+    world.step(stepSeconds);
+    if (tick === 29) assert.ok(Math.abs(startY - player.y - 118.4121) < 0.001);
+  }
+  assert.equal(player.onGround, true);
+  assert.ok(Math.abs(player.x - startX - 168.7518) < 0.001);
+});
+
 function fireInTestLane(weapon: ActiveWeaponType, facing: 1 | -1, targetDistance = 0, wallDistance = 0) {
   const cols = 40;
   const spawnCol = facing === 1 ? 5 : cols - 6;
@@ -182,7 +209,7 @@ function fireInTestLane(weapon: ActiveWeaponType, facing: 1 | -1, targetDistance
   let range = 0;
   let rise = 0;
   let muzzleY: number | undefined;
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 60 * 4; i++) {
     world.step(stepSeconds);
     const shot = world.getSnapshot().events.find((event) => event.type === 'shoot');
     if (shot) {
